@@ -1,0 +1,338 @@
+// Crew web: join from an invite link and answer In / Maybe / Can't, no app needed.
+// Each browser gets a private anonymous account, so the same person is recognized next week.
+(function () {
+  "use strict";
+
+  const cfg = window.CREW_CONFIG || {};
+  const root = document.getElementById("app");
+  const DROP_HOURS = 24;
+  const LOOK_AHEAD_DAYS = 21;
+  const STATUSES = [["in", "I'm in"], ["maybe", "Maybe"], ["out", "Can't"]];
+
+  // ---------- tiny DOM helpers (text is always set with textContent, never HTML) ----------
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else node.setAttribute(key, value === true ? "" : value);
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+  const kicker = (text, extra) => el("p", { class: "kicker" + (extra ? " " + extra : "") }, text);
+  function render(...nodes) { root.replaceChildren(...nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false)); }
+  function fail(message) {
+    render(kicker("Crew"), el("h1", {}, "Something's off."), el("p", { class: "muted" }, message));
+  }
+
+  // ---------- pure helpers (exported for tests) ----------
+  const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  function parseCode(input) {
+    if (!input) return null;
+    const code = String(input).toUpperCase().replace(/[\s-]/g, "");
+    return code.length === 8 && [...code].every((ch) => ALPHABET.includes(ch)) ? code : null;
+  }
+  function tally(rsvps) {
+    const counts = { in: 0, maybe: 0, out: 0 };
+    for (const r of rsvps) if (counts[r.status] !== undefined) counts[r.status] += 1;
+    const parts = [];
+    if (counts.in) parts.push(counts.in + " in");
+    if (counts.maybe) parts.push(counts.maybe + " maybe");
+    return parts.length ? parts.join(" · ") : "No one yet";
+  }
+  function dropOpen(hangout, now) {
+    const start = new Date(hangout.starts_at).getTime();
+    return !hangout.cancelled && now >= start && now < start + DROP_HOURS * 3600e3;
+  }
+  function newId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  window.CrewWeb = { parseCode, tally, dropOpen };
+
+  // Shrinks a photo to 1600 px on its longest side, as JPEG (same as the app).
+  async function toJPEG(file) {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+  }
+
+  // ---------- start ----------
+  const code = parseCode(new URLSearchParams(location.search).get("c"));
+  if (!cfg.url || !cfg.publishableKey || !window.supabase) {
+    fail("This invite page isn't set up yet. Ask whoever sent it to check the Crew setup.");
+    return;
+  }
+  if (!code) {
+    fail("This link is missing its invite code. Ask for the link again.");
+    return;
+  }
+  const db = window.supabase.createClient(cfg.url, cfg.publishableKey, {
+    auth: { persistSession: true, autoRefreshToken: true, storageKey: "crew-web-session" },
+  });
+
+  let state = { crewId: null, crewName: "", memberId: null, people: [], hangouts: [], plans: {}, rsvps: [], photos: [], photoURLs: {} };
+
+  async function signIn() {
+    const { data } = await db.auth.getSession();
+    if (data.session) return data.session.user.id;
+    const result = await db.auth.signInAnonymously();
+    if (result.error) throw result.error;
+    return result.data.user.id;
+  }
+
+  async function preview() {
+    const { data, error } = await db.rpc("crew_preview", { p_code: code });
+    if (error) throw error;
+    return data;
+  }
+
+  async function main() {
+    try {
+      await signIn();
+      const crew = await preview();
+      if (!crew) return fail("This invite doesn't match a crew anymore. Ask for a new link.");
+      state.crewId = crew.crew_id;
+      state.crewName = crew.name;
+      if (crew.my_member_id) {
+        state.memberId = crew.my_member_id;
+        await load();
+      } else {
+        showJoin(crew);
+      }
+    } catch (error) {
+      fail(error && error.message && /fetch|network/i.test(error.message)
+        ? "You seem to be offline. Check your connection and reload."
+        : "Couldn't open this invite right now. Try again in a minute.");
+      console.error(error);
+    }
+  }
+
+  // ---------- join ----------
+  function showJoin(crew) {
+    let claim = null;
+    const people = crew.members || [];
+    const nameInput = el("input", { type: "text", placeholder: "Your name", maxlength: "60", autocomplete: "given-name", "aria-label": "Your name" });
+    const nameBlock = el("div", { class: "stack" }, kicker("Your name"), nameInput);
+    const error = el("p", { class: "error", hidden: true });
+    const joinButton = el("button", { class: "ink-btn", onclick: join }, "Join crew");
+    const list = el("div");
+
+    function pick(id) {
+      claim = id;
+      drawList();
+      nameBlock.hidden = claim !== null;
+      update();
+    }
+    function drawList() {
+      list.replaceChildren(
+        ...people.map((p) => el("button", {
+          class: "row" + (p.joined ? " disabled" : ""), disabled: p.joined, onclick: () => pick(p.id),
+          "aria-pressed": claim === p.id ? "true" : "false",
+        }, el("span", { class: "grow" }, p.name), p.joined ? kicker("Joined") : (claim === p.id ? el("span", { class: "check" }, "✓") : null))),
+        el("button", { class: "row", onclick: () => pick(null), "aria-pressed": claim === null ? "true" : "false" },
+          el("span", { class: "grow" }, "I'm not on the list"), claim === null ? el("span", { class: "check" }, "✓") : null),
+      );
+    }
+    function update() { joinButton.disabled = claim === null && !nameInput.value.trim(); }
+    nameInput.addEventListener("input", update);
+
+    async function join() {
+      joinButton.disabled = true;
+      joinButton.textContent = "Joining…";
+      error.hidden = true;
+      const { data, error: err } = await db.rpc("join_crew", { p_code: code, p_name: nameInput.value.trim(), p_claim: claim });
+      if (err) {
+        error.textContent = /already taken/.test(err.message)
+          ? "Someone already joined with that name. Pick another, or join as new."
+          : "Couldn't join. Check your connection and try again.";
+        error.hidden = false;
+        joinButton.textContent = "Join crew";
+        update();
+        if (/already taken/.test(err.message)) { const fresh = await preview(); people.splice(0, people.length, ...(fresh.members || [])); pick(null); }
+        return;
+      }
+      state.memberId = data;
+      await load();
+    }
+
+    drawList();
+    update();
+    render(
+      kicker("You're invited to"), el("h1", {}, crew.name), el("div", { class: "bar" }),
+      el("p", { class: "muted" }, "Crew keeps track of who's in for your group's regular nights. No app needed."),
+      el("div", { class: "section" }, el("div", { class: "section-head" }, el("span", { class: "n" }, "01"), kicker("Which one is you?", "ink")), list),
+      el("div", { class: "section stack" }, nameBlock, joinButton, error,
+        el("p", { class: "meta" }, "By joining you agree to the ", el("a", { href: "terms.html" }, "Terms"),
+          " and ", el("a", { href: "privacy.html" }, "Privacy policy"), ".")),
+    );
+  }
+
+  function legal() {
+    return el("p", { class: "meta" }, el("a", { href: "privacy.html" }, "Privacy"), " · ",
+      el("a", { href: "terms.html" }, "Terms"), " · ", el("a", { href: "support.html" }, "Help"));
+  }
+
+  // ---------- crew page ----------
+  async function load() {
+    const now = Date.now();
+    const from = new Date(now - DROP_HOURS * 3600e3).toISOString();
+    const to = new Date(now + LOOK_AHEAD_DAYS * 86400e3).toISOString();
+    const [people, plans, hangouts] = await Promise.all([
+      db.from("members").select("id,name,user_id,removed").eq("crew_id", state.crewId).eq("removed", false).order("name"),
+      db.from("plans").select("id,title,emoji,place,archived,deleted").eq("crew_id", state.crewId),
+      db.from("hangouts").select("id,plan_id,starts_at,duration_minutes,cancelled,note,deleted")
+        .eq("crew_id", state.crewId).eq("deleted", false).gte("starts_at", from).lte("starts_at", to).order("starts_at"),
+    ]);
+    for (const r of [people, plans, hangouts]) if (r.error) return fail("Couldn't load your crew. Try again in a minute.");
+    state.people = people.data;
+    state.plans = Object.fromEntries(plans.data.map((p) => [p.id, p]));
+    state.hangouts = hangouts.data.filter((h) => {
+      const plan = state.plans[h.plan_id];
+      return plan && !plan.deleted && !plan.archived;
+    });
+    const ids = state.hangouts.map((h) => h.id);
+    if (ids.length) {
+      const [rsvps, photos] = await Promise.all([
+        db.from("rsvps").select("hangout_id,member_id,status").in("hangout_id", ids),
+        db.from("photos").select("id,hangout_id,member_id,path,created_at").in("hangout_id", ids).eq("deleted", false).order("created_at"),
+      ]);
+      state.rsvps = rsvps.data || [];
+      state.photos = photos.data || [];
+      const paths = state.photos.map((p) => p.path).filter((p) => !state.photoURLs[p]);
+      if (paths.length) {
+        const signed = await db.storage.from("photos").createSignedUrls(paths, 3600);
+        for (const s of signed.data || []) if (s.signedUrl) state.photoURLs[s.path] = s.signedUrl;
+      }
+    } else {
+      state.rsvps = [];
+      state.photos = [];
+    }
+    drawCrew();
+  }
+
+  function nameOf(memberId) {
+    const p = state.people.find((x) => x.id === memberId);
+    return p ? p.name.split(" ")[0] : "Someone";
+  }
+
+  function drawCrew() {
+    const me = state.people.find((p) => p.id === state.memberId);
+    const now = Date.now();
+    const upcoming = state.hangouts.filter((h) => new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 >= now && !h.cancelled);
+    const drops = state.hangouts.filter((h) => dropOpen(h, now) && new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 < now);
+
+    const sections = [];
+    let n = 0;
+    const head = (title, trailing) => el("div", { class: "section-head" },
+      el("span", { class: "n" }, String(++n).padStart(2, "0")), kicker(title, "ink"),
+      trailing ? el("span", { class: "kicker", style: "margin-left:auto" }, trailing) : null);
+
+    if (drops.length) sections.push(el("div", { class: "section" }, head("Photo drop open"), drops.map(drawHangout)));
+    sections.push(el("div", { class: "section" }, head("Coming up", upcoming.length ? String(upcoming.length) : null),
+      upcoming.length ? upcoming.map(drawHangout) : el("p", { class: "muted" }, "Nothing on the calendar yet.")));
+
+    render(
+      kicker(me ? "Hi " + me.name.split(" ")[0] : "Crew"), el("h1", {}, state.crewName), el("div", { class: "bar" }),
+      kicker(state.people.length + " people"),
+      sections,
+      el("footer", { class: "stack" }, el("div", { class: "rule" }),
+        el("p", { class: "muted" }, "Bookmark this page to answer next time. Get the Crew app for reminders and your crew's photo chapters."),
+        cfg.appStoreURL ? el("a", { href: cfg.appStoreURL }, el("button", { class: "outline-btn" }, "Get the app")) : null,
+        legal()),
+    );
+  }
+
+  function drawHangout(h) {
+    const plan = state.plans[h.plan_id];
+    const answers = state.rsvps.filter((r) => r.hangout_id === h.id);
+    const mine = answers.find((r) => r.member_id === state.memberId);
+    const going = answers.filter((r) => r.status === "in").map((r) => nameOf(r.member_id)).sort((a, b) => a.localeCompare(b));
+    const now = Date.now();
+    const started = new Date(h.starts_at).getTime() <= now;
+    const photos = state.photos.filter((p) => p.hangout_id === h.id);
+
+    const rsvp = started ? null : el("div", { class: "rsvp", role: "group", "aria-label": "Your answer" },
+      STATUSES.map(([value, label]) => el("button", {
+        class: (mine && mine.status === value ? "on " : "") + value, "aria-pressed": mine && mine.status === value ? "true" : "false",
+        onclick: () => answer(h, mine && mine.status === value ? "" : value),
+      }, label)));
+
+    let upload = null;
+    if (dropOpen(h, now)) {
+      const input = el("input", { type: "file", accept: "image/*", multiple: true, onchange: (e) => addPhotos(h, e.target.files) });
+      upload = el("label", { class: "upload" }, input, el("span", {}, "+ Add your photos"));
+    }
+
+    return el("div", { class: "hangout" },
+      el("p", { class: "kicker accent" }, when(h.starts_at)),
+      el("h2", {}, (plan.emoji ? plan.emoji + " " : "") + plan.title),
+      plan.place ? el("p", { class: "meta" }, plan.place) : null,
+      h.note ? el("p", { class: "note" }, "“" + h.note + "”") : null,
+      rsvp,
+      el("p", { class: "who" }, going.length ? going.join(", ") + " · " + tally(answers) : tally(answers)),
+      photos.length ? el("div", { class: "photos" }, photos.map((p) => state.photoURLs[p.path]
+        ? el("img", { src: state.photoURLs[p.path], alt: "Photo from " + nameOf(p.member_id), loading: "lazy" }) : null)) : null,
+      upload,
+    );
+  }
+
+  async function answer(h, status) {
+    const row = { hangout_id: h.id, member_id: state.memberId, crew_id: state.crewId, status, updated_at: new Date().toISOString() };
+    const previous = state.rsvps.slice();
+    state.rsvps = state.rsvps.filter((r) => !(r.hangout_id === h.id && r.member_id === state.memberId)).concat([row]);
+    drawCrew(); // show it right away
+    const { error } = await db.from("rsvps").upsert(row, { onConflict: "hangout_id,member_id" });
+    if (error) {
+      state.rsvps = previous;
+      drawCrew();
+      alertInline("Couldn't save your answer. Check your connection and try again.");
+    }
+  }
+
+  async function addPhotos(h, files) {
+    for (const file of [...files].slice(0, 20)) {
+      try {
+        const id = newId();
+        const path = `${state.crewId}/${id}.jpg`;
+        const jpeg = await toJPEG(file);
+        const up = await db.storage.from("photos").upload(path, jpeg, { contentType: "image/jpeg", upsert: true });
+        if (up.error) throw up.error;
+        const now = new Date().toISOString();
+        const ins = await db.from("photos").insert({ id, crew_id: state.crewId, hangout_id: h.id, member_id: state.memberId,
+          path, deleted: false, created_at: now, updated_at: now });
+        if (ins.error) throw ins.error;
+      } catch (error) {
+        console.error(error);
+        alertInline("A photo didn't upload. Try again.");
+      }
+    }
+    await load();
+  }
+
+  function alertInline(message) {
+    const note = el("p", { class: "error", role: "alert" }, message);
+    root.prepend(note);
+    setTimeout(() => note.remove(), 5000);
+  }
+
+  // Refresh when the page comes back to the front, so answers stay current.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.memberId) load().catch(console.error);
+  });
+
+  main();
+})();
