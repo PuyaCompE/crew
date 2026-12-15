@@ -30,6 +30,40 @@
     render(kicker("Crew"), el("h1", {}, "Something's off."), el("p", { class: "muted" }, message));
   }
 
+  // Home page for crewtraditions.pages.dev with no invite code.
+  function home() {
+    document.title = "Crew: Friend Traditions";
+    const input = el("input", { type: "text", placeholder: "ABCD-2345", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", "aria-label": "Invite code" });
+    const error = el("p", { class: "error", hidden: true });
+    const go = (event) => {
+      event.preventDefault();
+      const entered = parseCode(input.value) || parseCode((input.value.match(/[?&]c=([^&#]+)/) || [])[1]);
+      if (entered) location.search = "?c=" + entered;
+      else { error.textContent = "That doesn't look like an invite code. It has 8 letters and numbers."; error.hidden = false; }
+    };
+    render(
+      el("img", { src: "logo.svg", alt: "", width: 56, height: 56, style: "display:block;margin-bottom:18px" }),
+      kicker("Crew · Friend traditions"),
+      el("h1", {}, "Keep your crew's traditions going."),
+      el("div", { class: "bar" }),
+      el("p", { class: "note" }, "Taco Tuesdays, Sunday hoops, the monthly dinner. Crew keeps track of who's in, and the night's photos, for the plans your friends never want to miss."),
+      el("ul", { class: "meta", style: "padding-left:18px" },
+        el("li", {}, "In, Maybe or Can't in one tap"),
+        el("li", {}, "A 24-hour photo drop after every night"),
+        el("li", {}, "Chapters, a yearly Wrapped and a yearbook"),
+        el("li", {}, "Friends without the app can join from a link")),
+      el("div", { class: "section" },
+        el("a", { class: "ink-btn", href: "https://apps.apple.com/app/id6847851746", style: "display:flex;align-items:center;justify-content:center;text-decoration:none;font:700 13px var(--mono);letter-spacing:.08em;text-transform:uppercase" }, "Get Crew for iPhone")),
+      el("form", { class: "section stack", onsubmit: go },
+        el("div", { class: "section-head" }, el("span", { class: "n" }, "01"), kicker("Got an invite code?", "ink")),
+        input, error,
+        el("button", { class: "outline-btn", type: "submit" }, "Open invite")),
+      el("footer", { class: "meta" },
+        el("a", { href: "privacy.html" }, "Privacy policy"), " · ",
+        el("a", { href: "terms.html" }, "Terms of use"), " · ",
+        el("a", { href: "support.html" }, "Support")));
+  }
+
   // ---------- pure helpers (exported for tests) ----------
   const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   function parseCode(input) {
@@ -77,7 +111,9 @@
     return;
   }
   if (!code) {
-    fail("This link is missing its invite code. Ask for the link again.");
+    // A bare visit (no ?c=) is the home page; a ?c= that doesn't parse is a broken link.
+    if (new URLSearchParams(location.search).has("c")) fail("This link is missing part of its invite code. Ask for the link again.");
+    else home();
     return;
   }
   const db = window.supabase.createClient(cfg.url, cfg.publishableKey, {
