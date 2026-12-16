@@ -79,6 +79,20 @@
     if (counts.maybe) parts.push(counts.maybe + " maybe");
     return parts.length ? parts.join(" · ") : "No one yet";
   }
+  /** "It's on": same rules as the app. Returns null when the tradition has no minimum. */
+  function quorum(plan, hangout, going, now) {
+    const min = plan.min_in || 0;
+    if (min <= 0 || hangout.cancelled) return null;
+    if (hangout.decision === "on") return { state: "on", label: "It's on" };
+    if (hangout.decision === "off") return { state: "off", label: "Called off" };
+    const deadline = new Date(hangout.starts_at).getTime() - (plan.decide_hours || 3) * 3600e3;
+    if (!plan.quorum_since || deadline < new Date(plan.quorum_since).getTime()) return null;
+    if (now < deadline) {
+      return going >= min ? { state: "track", label: "On track", deadline }
+        : { state: "needs", label: "Needs " + (min - going) + " more", deadline };
+    }
+    return going >= min ? { state: "on", label: "It's on" } : { state: "off", label: "Called off" };
+  }
   function dropOpen(hangout, now) {
     const start = new Date(hangout.starts_at).getTime();
     return !hangout.cancelled && now >= start && now < start + DROP_HOURS * 3600e3;
@@ -91,7 +105,7 @@
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   }
   const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-  window.CrewWeb = { parseCode, tally, dropOpen };
+  window.CrewWeb = { parseCode, tally, dropOpen, quorum };
 
   // Shrinks a photo to 1600 px on its longest side, as JPEG (same as the app).
   async function toJPEG(file) {
@@ -285,8 +299,8 @@
     const to = new Date(now + LOOK_AHEAD_DAYS * 86400e3).toISOString();
     const [people, plans, hangouts] = await Promise.all([
       db.from("members").select("id,name,user_id,removed").eq("crew_id", state.crewId).eq("removed", false).order("name"),
-      db.from("plans").select("id,title,emoji,place,archived,deleted").eq("crew_id", state.crewId),
-      db.from("hangouts").select("id,plan_id,starts_at,duration_minutes,cancelled,note,deleted")
+      db.from("plans").select("id,title,emoji,place,archived,deleted,min_in,decide_hours,quorum_since").eq("crew_id", state.crewId),
+      db.from("hangouts").select("id,plan_id,starts_at,duration_minutes,cancelled,note,deleted,decision")
         .eq("crew_id", state.crewId).eq("deleted", false).gte("starts_at", from).lte("starts_at", to).order("starts_at"),
     ]);
     for (const r of [people, plans, hangouts]) if (r.error) return fail("Couldn't load your crew. Try again in a minute.");
@@ -356,6 +370,12 @@
     const now = Date.now();
     const started = new Date(h.starts_at).getTime() <= now;
     const photos = state.photos.filter((p) => p.hangout_id === h.id);
+    const q = started ? null : quorum(plan, h, going.length, now);
+    const clock = (t) => new Date(t).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+    const quorumLine = q ? el("p", { class: "kicker" + (q.state === "off" ? "" : " accent") },
+      q.label + " · " + going.length + " of " + plan.min_in + " in" + (q.deadline ? " · decides " + clock(q.deadline) : "")) : null;
+    const anyway = q && q.state === "off" && h.decision === "off"
+      ? el("button", { class: "outline-btn", onclick: () => itsOnAnyway(h) }, "It's on anyway") : null;
 
     const rsvp = started ? null : el("div", { class: "rsvp", role: "group", "aria-label": "Your answer" },
       STATUSES.map(([value, label]) => el("button", {
@@ -374,12 +394,21 @@
       el("h2", {}, (plan.emoji ? plan.emoji + " " : "") + plan.title),
       plan.place ? el("p", { class: "meta" }, plan.place) : null,
       h.note ? el("p", { class: "note" }, "“" + h.note + "”") : null,
+      quorumLine,
+      anyway,
       rsvp,
       el("p", { class: "who" }, going.length ? going.join(", ") + " · " + tally(answers) : tally(answers)),
       photos.length ? el("div", { class: "photos" }, photos.map((p) => state.photoURLs[p.path]
         ? el("img", { src: state.photoURLs[p.path], alt: "Photo from " + nameOf(p.member_id), loading: "lazy" }) : null)) : null,
       upload,
     );
+  }
+
+  async function itsOnAnyway(h) {
+    const { error } = await db.rpc("set_its_on", { p_hangout: h.id });
+    if (error) return alertInline("Couldn't turn it back on. Check your connection and try again.");
+    h.decision = "on";
+    drawCrew();
   }
 
   async function answer(h, status) {
