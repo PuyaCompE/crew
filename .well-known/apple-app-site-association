@@ -1,0 +1,12 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["6U7V6U5WG2.com.puya.crew"],
+        "components": [
+          { "/": "/", "?": { "c": "?*" }, "comment": "Invite links (https://crewtraditions.pages.dev/?c=CODE) open the app when it's installed" }
+        ]
+      }
+    ]
+  }
+}
