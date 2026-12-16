@@ -1,4 +1,5 @@
-// Crew web: join from an invite link and answer In / Maybe / Can't, no app needed.
+// Crew web: join from an invite link and answer Going / Maybe / Can't go, no app needed.
+// A night link (?c=CODE&n=NIGHT) opens on that night: shown before joining, and first after.
 // Each browser gets a private anonymous account, so the same person is recognized next week.
 (function () {
   "use strict";
@@ -7,7 +8,7 @@
   const root = document.getElementById("app");
   const DROP_HOURS = 24;
   const LOOK_AHEAD_DAYS = 21;
-  const STATUSES = [["in", "I'm in"], ["maybe", "Maybe"], ["out", "Can't"]];
+  const STATUSES = [["in", "Going"], ["maybe", "Maybe"], ["out", "Can't go"]];
 
   // ---------- tiny DOM helpers (text is always set with textContent, never HTML) ----------
   function el(tag, attrs, ...children) {
@@ -48,7 +49,7 @@
       el("div", { class: "bar" }),
       el("p", { class: "note" }, "Taco Tuesdays, Sunday hoops, the monthly dinner. Crew keeps track of who's in, and the night's photos, for the plans your friends never want to miss."),
       el("ul", { class: "meta", style: "padding-left:18px" },
-        el("li", {}, "In, Maybe or Can't in one tap"),
+        el("li", {}, "Going, Maybe or Can't go in one tap"),
         el("li", {}, "A 24-hour photo drop after every night"),
         el("li", {}, "Chapters, a yearly Wrapped and a yearbook"),
         el("li", {}, "Friends without the app can join from a link")),
@@ -104,6 +105,10 @@
     const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   }
+  // Apple Maps on Apple devices, Google Maps elsewhere; both open the app when it's installed.
+  const directions = (place) => /iPhone|iPad|Macintosh/.test(navigator.userAgent)
+    ? "https://maps.apple.com/?daddr=" + encodeURIComponent(place) + "&dirflg=d"
+    : "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(place);
   const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   window.CrewWeb = { parseCode, tally, dropOpen, quorum };
 
@@ -120,6 +125,11 @@
 
   // ---------- start ----------
   const code = parseCode(new URLSearchParams(location.search).get("c"));
+  // The night this link is about, if any (a UUID; anything else is ignored).
+  const nightId = (() => {
+    const raw = (new URLSearchParams(location.search).get("n") || "").trim().toLowerCase();
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(raw) ? raw : null;
+  })();
   if (!cfg.url || !cfg.publishableKey || !window.supabase) {
     fail("This invite page isn't set up yet. Ask whoever sent it to check the Crew setup.");
     return;
@@ -150,9 +160,17 @@
     return data;
   }
 
+  // Title, time, place and how many are going for the linked night; null if it's gone (or no night).
+  async function nightPreview() {
+    if (!nightId) return null;
+    const { data, error } = await db.rpc("night_preview", { p_code: code, p_hangout: nightId });
+    return error ? null : data;
+  }
+
   async function main() {
     try {
-      await signIn();
+      // No account until someone joins: just looking at an invite doesn't count as a user.
+      // A returning visitor's saved session still says who they are.
       const crew = await preview();
       if (!crew) return fail("This invite doesn't match a crew anymore. Ask for a new link.");
       state.crewId = crew.crew_id;
@@ -161,7 +179,7 @@
         state.memberId = crew.my_member_id;
         await load();
       } else {
-        showJoin(crew);
+        showJoin(crew, await nightPreview());
       }
     } catch (error) {
       fail(error && error.message && /fetch|network/i.test(error.message)
@@ -172,7 +190,7 @@
   }
 
   // ---------- join ----------
-  function showJoin(crew) {
+  function showJoin(crew, night) {
     let claim = null;
     const people = crew.members || [];
     const nameInput = el("input", { type: "text", placeholder: "Your name", maxlength: "60", autocomplete: "given-name", "aria-label": "Your name" });
@@ -204,6 +222,17 @@
       joinButton.disabled = true;
       joinButton.textContent = "Joining…";
       error.hidden = true;
+      try {
+        await signIn();
+      } catch (e) {
+        error.textContent = /rate|limit|429/i.test((e && e.message) || "")
+          ? "Lots of people just joined from this network. Try again in a few minutes."
+          : "Couldn't join. Check your connection and try again.";
+        error.hidden = false;
+        joinButton.textContent = "Join crew";
+        update();
+        return;
+      }
       const { data, error: err } = await db.rpc("join_crew", { p_code: code, p_name: nameInput.value.trim(), p_claim: claim });
       if (err) {
         error.textContent = /already taken/.test(err.message)
@@ -221,9 +250,17 @@
 
     drawList();
     update();
+    const nightCard = night ? el("div", { class: "hangout" },
+      el("p", { class: "kicker accent" }, night.cancelled ? "Cancelled" : when(night.starts_at)),
+      el("h2", {}, (night.emoji ? night.emoji + " " : "") + night.title),
+      night.place ? el("p", { class: "meta" }, night.place) : null,
+      el("p", { class: "who" }, night.going === 1 ? "1 going so far" : night.going + " going so far"),
+      el("p", { class: "muted" }, "Say which one is you below, then answer.")) : null;
     render(
-      kicker("You're invited to"), el("h1", {}, crew.name), el("div", { class: "bar" }),
-      el("p", { class: "muted" }, "Crew keeps track of who's in for your group's regular nights. No app needed."),
+      kicker(night ? crew.name + " invited you to" : "You're invited to"),
+      el("h1", {}, night ? night.title : crew.name), el("div", { class: "bar" }),
+      nightCard,
+      night ? null : el("p", { class: "muted" }, "Crew keeps track of who's in for your group's regular nights. No app needed."),
       el("div", { class: "section" }, el("div", { class: "section-head" }, el("span", { class: "n" }, "01"), kicker("Which one is you?", "ink")), list),
       el("div", { class: "section stack" }, nameBlock, joinButton, error,
         el("p", { class: "meta" }, "By joining you agree to the ", el("a", { href: "terms.html" }, "Terms"),
@@ -304,6 +341,12 @@
         .eq("crew_id", state.crewId).eq("deleted", false).gte("starts_at", from).lte("starts_at", to).order("starts_at"),
     ]);
     for (const r of [people, plans, hangouts]) if (r.error) return fail("Couldn't load your crew. Try again in a minute.");
+    // A linked night further out than the usual window still opens.
+    if (nightId && !hangouts.data.some((h) => h.id === nightId)) {
+      const extra = await db.from("hangouts").select("id,plan_id,starts_at,duration_minutes,cancelled,note,deleted,decision")
+        .eq("crew_id", state.crewId).eq("id", nightId).eq("deleted", false);
+      if (!extra.error && extra.data) hangouts.data.push(...extra.data);
+    }
     state.people = people.data;
     state.plans = Object.fromEntries(plans.data.map((p) => [p.id, p]));
     state.hangouts = hangouts.data.filter((h) => {
@@ -320,8 +363,17 @@
       state.photos = photos.data || [];
       const paths = state.photos.map((p) => p.path).filter((p) => !state.photoURLs[p]);
       if (paths.length) {
-        const signed = await db.storage.from("photos").createSignedUrls(paths, 3600);
-        for (const s of signed.data || []) if (s.signedUrl) state.photoURLs[s.path] = s.signedUrl;
+        // The small copy (about 25 KB) where there is one; photos added before it existed use the photo itself.
+        const thumbs = await db.storage.from("photos").createSignedUrls(paths.map((p) => p.replace(/\.jpg$/, "_t.jpg")), 3600);
+        const missing = [];
+        paths.forEach((p, i) => {
+          const t = (thumbs.data || [])[i];
+          if (t && t.signedUrl) state.photoURLs[p] = t.signedUrl; else missing.push(p);
+        });
+        if (missing.length) {
+          const signed = await db.storage.from("photos").createSignedUrls(missing, 3600);
+          for (const s of signed.data || []) if (s.signedUrl) state.photoURLs[s.path] = s.signedUrl;
+        }
       }
     } else {
       state.rsvps = [];
@@ -338,7 +390,8 @@
   function drawCrew() {
     const me = state.people.find((p) => p.id === state.memberId);
     const now = Date.now();
-    const upcoming = state.hangouts.filter((h) => new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 >= now && !h.cancelled);
+    const linked = nightId ? state.hangouts.find((h) => h.id === nightId && new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 >= now) : null;
+    const upcoming = state.hangouts.filter((h) => new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 >= now && !h.cancelled && h !== linked);
     const drops = state.hangouts.filter((h) => dropOpen(h, now) && new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 < now);
 
     const sections = [];
@@ -347,8 +400,9 @@
       el("span", { class: "n" }, String(++n).padStart(2, "0")), kicker(title, "ink"),
       trailing ? el("span", { class: "kicker", style: "margin-left:auto" }, trailing) : null);
 
+    if (linked) sections.push(el("div", { class: "section" }, head(linked.cancelled ? "This night (cancelled)" : "This night"), drawHangout(linked)));
     if (drops.length) sections.push(el("div", { class: "section" }, head("Photo drop open"), drops.map(drawHangout)));
-    sections.push(el("div", { class: "section" }, head("Coming up", upcoming.length ? String(upcoming.length) : null),
+    sections.push(el("div", { class: "section" }, head(linked ? "Also coming up" : "Coming up", upcoming.length ? String(upcoming.length) : null),
       upcoming.length ? upcoming.map(drawHangout) : el("p", { class: "muted" }, "Nothing on the calendar yet.")));
 
     render(
@@ -392,7 +446,8 @@
     return el("div", { class: "hangout" },
       el("p", { class: "kicker accent" }, when(h.starts_at)),
       el("h2", {}, (plan.emoji ? plan.emoji + " " : "") + plan.title),
-      plan.place ? el("p", { class: "meta" }, plan.place) : null,
+      plan.place ? el("p", { class: "meta" }, plan.place, " · ",
+        el("a", { href: directions(plan.place), target: "_blank", rel: "noopener" }, "Directions")) : null,
       h.note ? el("p", { class: "note" }, "“" + h.note + "”") : null,
       quorumLine,
       anyway,
