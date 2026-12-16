@@ -3,5 +3,5 @@
 window.CREW_CONFIG = {
   url: "https://mqysrnttmdwrigfuopxt.supabase.co",              // "https://abcdefghijkl.supabase.co"
   publishableKey: "sb_publishable_d08dfwLofe-GuUl0hHX6FA_FuZgQbX5",   // "sb_publishable_..."
-  appStoreURL: ""       // your App Store link once Crew is live (optional)
+  appStoreURL: "https://apps.apple.com/app/id6847851746"  // Crew on the App Store
 };

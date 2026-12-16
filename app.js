@@ -214,7 +214,63 @@
       el("div", { class: "section stack" }, nameBlock, joinButton, error,
         el("p", { class: "meta" }, "By joining you agree to the ", el("a", { href: "terms.html" }, "Terms"),
           " and ", el("a", { href: "privacy.html" }, "Privacy policy"), ".")),
+      appBlock(false),
     );
+  }
+
+  // ---------- the app ----------
+  // "Get Crew for iPhone" copies the invite (and, once you've joined, a one-time code that brings
+  // you over as the same person), then opens the App Store. After installing, the app's
+  // "Paste invite" picks it up. "Open the app" does the same when Crew is already installed.
+  const APP_STORE = cfg.appStoreURL || "https://apps.apple.com/app/id6847851746";
+
+  async function inviteLink(joined) {
+    let link = location.origin + location.pathname + "?c=" + code;
+    if (joined && state.crewId) {
+      const { data, error } = await db.rpc("create_handoff", { p_crew: state.crewId });
+      if (!error && data) link += "&h=" + encodeURIComponent(data);
+    }
+    return link;
+  }
+
+  async function copyText(textPromise) {
+    // Safari only allows clipboard writes during the tap; a ClipboardItem holding a promise keeps it.
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": textPromise.then((t) => new Blob([t], { type: "text/plain" })) })]);
+    } else if (navigator.clipboard) {
+      await navigator.clipboard.writeText(await textPromise);
+    }
+  }
+
+  function appBlock(joined) {
+    const note = el("p", { class: "meta", hidden: true });
+    const get = el("button", { class: "ink-btn" }, "Get Crew for iPhone");
+    const open = el("button", { class: "outline-btn" }, "Already have it? Open Crew");
+    get.addEventListener("click", async () => {
+      get.disabled = true;
+      const link = inviteLink(joined);
+      try {
+        await copyText(link);
+        note.textContent = "Invite copied. After installing, open Crew and tap Paste invite.";
+      } catch (e) {
+        note.textContent = "After installing, open Crew and enter the code " + code.slice(0, 4) + "-" + code.slice(4) + ".";
+      }
+      note.hidden = false;
+      await link;
+      setTimeout(() => { location.href = APP_STORE; }, 900);
+    });
+    open.addEventListener("click", async () => {
+      open.disabled = true;
+      const url = new URL(await inviteLink(joined));
+      location.href = "crew://join?" + url.searchParams.toString();
+      open.disabled = false;
+    });
+    return el("div", { class: "section stack" },
+      el("div", { class: "section-head" }, kicker("On iPhone?", "ink")),
+      el("p", { class: "muted" }, joined
+        ? "Continue in the app as yourself, with reminders, the widget and your crew's chapters. Your answers and photos come with you."
+        : "Join in the app instead for reminders, the widget and your crew's chapters."),
+      get, open, note);
   }
 
   function legal() {
@@ -285,9 +341,9 @@
       kicker(me ? "Hi " + me.name.split(" ")[0] : "Crew"), el("h1", {}, state.crewName), el("div", { class: "bar" }),
       kicker(state.people.length + " people"),
       sections,
+      appBlock(true),
       el("footer", { class: "stack" }, el("div", { class: "rule" }),
-        el("p", { class: "muted" }, "Bookmark this page to answer next time. Get the Crew app for reminders and your crew's photo chapters."),
-        cfg.appStoreURL ? el("a", { href: cfg.appStoreURL }, el("button", { class: "outline-btn" }, "Get the app")) : null,
+        el("p", { class: "muted" }, "Bookmark this page to answer next time."),
         legal()),
     );
   }
