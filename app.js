@@ -27,14 +27,54 @@
   }
   const kicker = (text, extra) => el("p", { class: "kicker" + (extra ? " " + extra : "") }, text);
   function render(...nodes) { root.replaceChildren(...nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false)); }
+  function masthead(kick, title, subtitle) {
+    return el("div", { class: "masthead" }, kick ? kicker(kick) : null, el("h1", {}, title),
+      subtitle ? el("p", { class: "subtitle" }, subtitle) : null);
+  }
   function fail(message) {
-    render(kicker("Crew"), el("h1", {}, "Something's off."), el("p", { class: "muted" }, message));
+    render(masthead("Crew", "Something's off."), el("div", { class: "card pad" }, el("p", { class: "muted" }, message)));
+  }
+
+  // Small icons (SF Symbols look-alikes), hidden from screen readers.
+  const SVG = "http://www.w3.org/2000/svg";
+  function icon(name, size) {
+    const paths = {
+      check: "M3 8.5 6.5 12 13 4.5",
+      pin: "M8 14.5s5-4.6 5-8.3A5 5 0 0 0 3 6.2c0 3.7 5 8.3 5 8.3Zm0-6.3a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+      car: "M3.5 9.5 4.8 5.6A1.5 1.5 0 0 1 6.2 4.5h3.6a1.5 1.5 0 0 1 1.4 1.1l1.3 3.9M2.5 9.5h11v3h-11zM4.5 12.5v1.5M11.5 12.5v1.5",
+      camera: "M2.5 5.5h2.2l1.2-2h4.2l1.2 2h2.2v7h-11zM8 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
+    };
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("width", size || 16); svg.setAttribute("height", size || 16);
+    svg.setAttribute("aria-hidden", "true"); svg.setAttribute("class", "icon");
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", paths[name]); path.setAttribute("fill", "none"); path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", name === "check" ? "2.4" : "1.5"); path.setAttribute("stroke-linecap", "round"); path.setAttribute("stroke-linejoin", "round");
+    svg.append(path);
+    return svg;
+  }
+
+  // Avatars: initials on a color picked from the name, the same palette and rule as the app.
+  const AVATAR_COLORS = ["#7C3AED", "#0E7490", "#B45309", "#BE185D", "#4F46E5", "#15803D", "#C2410C"];
+  function initials(name) {
+    const letters = String(name || "").trim().split(/\s+/).slice(0, 2).map((w) => [...w][0] || "").join("");
+    return letters ? letters.toUpperCase() : "?";
+  }
+  function avatar(name, large) {
+    const sum = [...String(name || "")].reduce((t, ch) => t + ch.codePointAt(0), 0);
+    return el("span", { class: "avatar" + (large ? " lg" : ""), style: "background:" + AVATAR_COLORS[sum % AVATAR_COLORS.length], "aria-hidden": "true" }, initials(name));
+  }
+  function avatarRow(names, limit) {
+    const max = limit || 5;
+    const shown = names.slice(0, max).map((n) => avatar(n));
+    if (names.length > max) shown.push(el("span", { class: "avatar more", "aria-hidden": "true" }, "+" + (names.length - max)));
+    return names.length ? el("span", { class: "avatars" }, shown) : null;
   }
 
   // Home page for crewtraditions.pages.dev with no invite code.
   function home() {
     document.title = "Crew: Friend Traditions";
-    const input = el("input", { type: "text", placeholder: "ABCD-2345", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", "aria-label": "Invite code" });
+    const input = el("input", { class: "field", type: "text", placeholder: "ABCD-2345", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", "aria-label": "Invite code" });
     const error = el("p", { class: "error", hidden: true });
     const go = (event) => {
       event.preventDefault();
@@ -42,24 +82,24 @@
       if (entered) location.search = "?c=" + entered;
       else { error.textContent = "That doesn't look like an invite code. It has 8 letters and numbers."; error.hidden = false; }
     };
+    const feature = (emoji, text) => el("div", { class: "feature" }, el("span", { class: "emoji", "aria-hidden": "true" }, emoji), el("span", {}, text));
     render(
-      el("img", { src: "logo.svg", alt: "", width: 56, height: 56, style: "display:block;margin-bottom:18px" }),
-      kicker("Crew · Friend traditions"),
-      el("h1", {}, "Keep your crew's traditions going."),
-      el("div", { class: "bar" }),
-      el("p", { class: "note" }, "Taco Tuesdays, Sunday hoops, the monthly dinner. Crew keeps track of who's in, and the night's photos, for the plans your friends never want to miss."),
-      el("ul", { class: "meta", style: "padding-left:18px" },
-        el("li", {}, "Going, Maybe or Can't go in one tap"),
-        el("li", {}, "A 24-hour photo drop after every night"),
-        el("li", {}, "Chapters, a yearly Wrapped and a yearbook"),
-        el("li", {}, "Friends without the app can join from a link")),
+      el("img", { class: "logo", src: "logo.svg", alt: "", width: 56, height: 56 }),
+      el("div", { class: "masthead" },
+        kicker("Crew · Friend traditions"),
+        el("h1", { class: "big" }, "Keep your crew's traditions going."),
+        el("p", { class: "subtitle" }, "Taco Tuesdays, Sunday hoops, the monthly dinner. Crew keeps track of who's going, and the night's photos, for the plans your friends never want to miss.")),
+      el("div", { class: "card features" },
+        feature("✅", "Going, Maybe or Can't go in one tap"),
+        feature("📸", "A 24-hour photo drop after every night"),
+        feature("📖", "Chapters, a yearly Wrapped and a yearbook"),
+        feature("🔗", "Friends without the app can join from a link")),
       el("div", { class: "section" },
-        el("a", { class: "ink-btn", href: "https://apps.apple.com/app/id6847851746", style: "display:flex;align-items:center;justify-content:center;text-decoration:none;font:700 13px var(--mono);letter-spacing:.08em;text-transform:uppercase" }, "Get Crew for iPhone")),
-      el("form", { class: "section stack", onsubmit: go },
-        el("div", { class: "section-head" }, el("span", { class: "n" }, "01"), kicker("Got an invite code?", "ink")),
-        input, error,
-        el("button", { class: "outline-btn", type: "submit" }, "Open invite")),
-      el("footer", { class: "meta" },
+        el("a", { class: "btn primary", href: "https://apps.apple.com/app/id6847851746" }, "Get Crew for iPhone")),
+      el("form", { class: "section", onsubmit: go },
+        el("div", { class: "section-head" }, "Got an invite code?"),
+        el("div", { class: "card pad stack" }, input, error, el("button", { class: "btn outline", type: "submit" }, "Open invite"))),
+      el("footer", {},
         el("a", { href: "privacy.html" }, "Privacy policy"), " · ",
         el("a", { href: "terms.html" }, "Terms of use"), " · ",
         el("a", { href: "support.html" }, "Support")));
@@ -76,7 +116,7 @@
     const counts = { in: 0, maybe: 0, out: 0 };
     for (const r of rsvps) if (counts[r.status] !== undefined) counts[r.status] += 1;
     const parts = [];
-    if (counts.in) parts.push(counts.in + " in");
+    if (counts.in) parts.push(counts.in + " going");
     if (counts.maybe) parts.push(counts.maybe + " maybe");
     return parts.length ? parts.join(" · ") : "No one yet";
   }
@@ -109,18 +149,34 @@
   const directions = (place) => /iPhone|iPad|Macintosh/.test(navigator.userAgent)
     ? "https://maps.apple.com/?daddr=" + encodeURIComponent(place) + "&dirflg=d"
     : "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(place);
-  const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  const when = (iso) => {
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " · " +
+      d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  };
+  // "In 2 days", "Today", "Tomorrow", "Happening now" — like the app's countdown, kept simple.
+  function countdown(startIso, minutes, now) {
+    const start = new Date(startIso).getTime(), end = start + (minutes || 120) * 60e3;
+    if (now >= start && now < end) return "Happening now";
+    if (now >= end) return "Ended";
+    const day = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+    const days = Math.round((day(start) - day(now)) / 86400e3);
+    if (days === 0) { const h = Math.round((start - now) / 3600e3); return h <= 1 ? "Soon" : "In " + h + " hrs"; }
+    if (days === 1) return "Tomorrow";
+    return "In " + days + " days";
+  }
   window.CrewWeb = { parseCode, tally, dropOpen, quorum };
 
-  // Shrinks a photo to 1600 px on its longest side, as JPEG (same as the app).
-  async function toJPEG(file) {
+  // Shrinks a photo to `side` px on its longest side, as JPEG. Same sizes as the app: 1440 px for the
+  // photo, 360 px for the small copy that tiles show first.
+  async function toJPEG(file, side, quality) {
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(bitmap.width * scale);
     canvas.height = Math.round(bitmap.height * scale);
     canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+    return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
   }
 
   // ---------- start ----------
@@ -193,10 +249,10 @@
   function showJoin(crew, night) {
     let claim = null;
     const people = crew.members || [];
-    const nameInput = el("input", { type: "text", placeholder: "Your name", maxlength: "60", autocomplete: "given-name", "aria-label": "Your name" });
-    const nameBlock = el("div", { class: "stack" }, kicker("Your name"), nameInput);
+    const nameInput = el("input", { class: "field", type: "text", placeholder: "Your name", maxlength: "60", autocomplete: "given-name", "aria-label": "Your name" });
+    const nameBlock = el("div", {}, el("span", { class: "label" }, "Your name"), nameInput);
     const error = el("p", { class: "error", hidden: true });
-    const joinButton = el("button", { class: "ink-btn", onclick: join }, "Join crew");
+    const joinButton = el("button", { class: "btn primary", onclick: join }, "Join crew");
     const list = el("div");
 
     function pick(id) {
@@ -206,13 +262,16 @@
       update();
     }
     function drawList() {
+      const mark = (on) => on ? el("span", { class: "check", "aria-hidden": "true" }, icon("check", 13)) : el("span", { class: "ring", "aria-hidden": "true" });
       list.replaceChildren(
         ...people.map((p) => el("button", {
-          class: "row" + (p.joined ? " disabled" : ""), disabled: p.joined, onclick: () => pick(p.id),
+          class: "row", disabled: p.joined, onclick: () => pick(p.id),
           "aria-pressed": claim === p.id ? "true" : "false",
-        }, el("span", { class: "grow" }, p.name), p.joined ? kicker("Joined") : (claim === p.id ? el("span", { class: "check" }, "✓") : null))),
+        }, avatar(p.name, true), el("span", { class: "grow" }, p.name),
+          p.joined ? el("span", { class: "status none" }, "Joined") : mark(claim === p.id))),
         el("button", { class: "row", onclick: () => pick(null), "aria-pressed": claim === null ? "true" : "false" },
-          el("span", { class: "grow" }, "I'm not on the list"), claim === null ? el("span", { class: "check" }, "✓") : null),
+          el("span", { class: "avatar lg", style: "background:var(--rule);color:var(--ink)", "aria-hidden": "true" }, "+"),
+          el("span", { class: "grow" }, "I'm not on the list"), mark(claim === null)),
       );
     }
     function update() { joinButton.disabled = claim === null && !nameInput.value.trim(); }
@@ -250,20 +309,23 @@
 
     drawList();
     update();
-    const nightCard = night ? el("div", { class: "hangout" },
-      el("p", { class: "kicker accent" }, night.cancelled ? "Cancelled" : when(night.starts_at)),
-      el("h2", {}, (night.emoji ? night.emoji + " " : "") + night.title),
-      night.place ? el("p", { class: "meta" }, night.place) : null,
-      el("p", { class: "who" }, night.going === 1 ? "1 going so far" : night.going + " going so far"),
-      el("p", { class: "muted" }, "Say which one is you below, then answer.")) : null;
+    const nightCard = night ? el("div", { class: "card" },
+      el("div", { class: "night-top" },
+        el("span", { class: "tile", "aria-hidden": "true" }, night.emoji || "📅"),
+        el("div", { class: "night-text" },
+          el("p", { class: "night-when" }, night.cancelled ? "Cancelled" : when(night.starts_at)),
+          el("p", { class: "night-title" + (night.cancelled ? " cancelled" : "") }, night.title),
+          night.place ? el("p", { class: "night-sub" }, night.place) : null)),
+      el("div", { class: "night-body" },
+        el("p", { class: "tally" + (night.going ? " some" : "") }, night.going === 1 ? "1 going so far" : night.going + " going so far"),
+        el("p", { class: "muted small" }, "Say which one is you below, then answer."))) : null;
     render(
-      kicker(night ? crew.name + " invited you to" : "You're invited to"),
-      el("h1", {}, night ? night.title : crew.name), el("div", { class: "bar" }),
+      masthead(night ? crew.name + " invited you to" : "You're invited to", night ? night.title : crew.name,
+        night ? null : "Crew keeps track of who's going to your group's regular nights. No app needed."),
       nightCard,
-      night ? null : el("p", { class: "muted" }, "Crew keeps track of who's in for your group's regular nights. No app needed."),
-      el("div", { class: "section" }, el("div", { class: "section-head" }, el("span", { class: "n" }, "01"), kicker("Which one is you?", "ink")), list),
+      el("div", { class: "section" }, el("div", { class: "section-head" }, "Which one is you?"), el("div", { class: "card list" }, list)),
       el("div", { class: "section stack" }, nameBlock, joinButton, error,
-        el("p", { class: "meta" }, "By joining you agree to the ", el("a", { href: "terms.html" }, "Terms"),
+        el("p", { class: "muted small" }, "By joining you agree to the ", el("a", { href: "terms.html" }, "Terms"),
           " and ", el("a", { href: "privacy.html" }, "Privacy policy"), ".")),
       appBlock(false),
     );
@@ -294,9 +356,9 @@
   }
 
   function appBlock(joined) {
-    const note = el("p", { class: "meta", hidden: true });
-    const get = el("button", { class: "ink-btn" }, "Get Crew for iPhone");
-    const open = el("button", { class: "outline-btn" }, "Already have it? Open Crew");
+    const note = el("p", { class: "muted small", hidden: true });
+    const get = el("button", { class: "btn primary" }, "Get Crew for iPhone");
+    const open = el("button", { class: "btn outline" }, "Already have it? Open Crew");
     get.addEventListener("click", async () => {
       get.disabled = true;
       const link = inviteLink(joined);
@@ -316,16 +378,17 @@
       location.href = "crew://join?" + url.searchParams.toString();
       open.disabled = false;
     });
-    return el("div", { class: "section stack" },
-      el("div", { class: "section-head" }, kicker("On iPhone?", "ink")),
-      el("p", { class: "muted" }, joined
-        ? "Continue in the app as yourself, with reminders, the widget and your crew's chapters. Your answers and photos come with you."
-        : "Join in the app instead for reminders, the widget and your crew's chapters."),
-      get, open, note);
+    return el("div", { class: "section" },
+      el("div", { class: "section-head" }, "On iPhone?"),
+      el("div", { class: "card pad stack" },
+        el("p", { class: "muted" }, joined
+          ? "Continue in the app as yourself, with reminders, the widget and your crew's chapters. Your answers and photos come with you."
+          : "Join in the app instead for reminders, the widget and your crew's chapters."),
+        get, open, note));
   }
 
   function legal() {
-    return el("p", { class: "meta" }, el("a", { href: "privacy.html" }, "Privacy"), " · ",
+    return el("footer", {}, el("a", { href: "privacy.html" }, "Privacy"), " · ",
       el("a", { href: "terms.html" }, "Terms"), " · ", el("a", { href: "support.html" }, "Help"));
   }
 
@@ -382,6 +445,11 @@
     drawCrew();
   }
 
+  function fullNameOf(memberId) {
+    const p = state.people.find((x) => x.id === memberId);
+    return p ? p.name : "?";
+  }
+
   function nameOf(memberId) {
     const p = state.people.find((x) => x.id === memberId);
     return p ? p.name.split(" ")[0] : "Someone";
@@ -395,24 +463,25 @@
     const drops = state.hangouts.filter((h) => dropOpen(h, now) && new Date(h.starts_at).getTime() + h.duration_minutes * 60e3 < now);
 
     const sections = [];
-    let n = 0;
-    const head = (title, trailing) => el("div", { class: "section-head" },
-      el("span", { class: "n" }, String(++n).padStart(2, "0")), kicker(title, "ink"),
-      trailing ? el("span", { class: "kicker", style: "margin-left:auto" }, trailing) : null);
+    const head = (title, trailing) => el("div", { class: "section-head" }, el("span", {}, title),
+      trailing ? el("span", { class: "trail" }, trailing) : null);
 
     if (linked) sections.push(el("div", { class: "section" }, head(linked.cancelled ? "This night (cancelled)" : "This night"), drawHangout(linked)));
     if (drops.length) sections.push(el("div", { class: "section" }, head("Photo drop open"), drops.map(drawHangout)));
     sections.push(el("div", { class: "section" }, head(linked ? "Also coming up" : "Coming up", upcoming.length ? String(upcoming.length) : null),
-      upcoming.length ? upcoming.map(drawHangout) : el("p", { class: "muted" }, "Nothing on the calendar yet.")));
+      upcoming.length ? upcoming.map(drawHangout) : el("div", { class: "card pad" }, el("p", { class: "muted" }, "Nothing on the calendar yet."))));
 
+    const people = state.people.map((p) => p.name);
     render(
-      kicker(me ? "Hi " + me.name.split(" ")[0] : "Crew"), el("h1", {}, state.crewName), el("div", { class: "bar" }),
-      kicker(state.people.length + " people"),
+      el("div", { class: "masthead" },
+        kicker(me ? "Hi " + me.name.split(" ")[0] : "Crew"),
+        el("h1", {}, state.crewName),
+        el("div", { class: "who", style: "margin-top:8px" }, avatarRow(people, 6),
+          el("span", { class: "subtitle", style: "margin:0" }, people.length === 1 ? "1 person" : people.length + " people"))),
       sections,
       appBlock(true),
-      el("footer", { class: "stack" }, el("div", { class: "rule" }),
-        el("p", { class: "muted" }, "Bookmark this page to answer next time."),
-        legal()),
+      el("p", { class: "muted small section" }, "Bookmark this page to answer next time."),
+      legal(),
     );
   }
 
@@ -421,42 +490,53 @@
     const answers = state.rsvps.filter((r) => r.hangout_id === h.id);
     const mine = answers.find((r) => r.member_id === state.memberId);
     const going = answers.filter((r) => r.status === "in").map((r) => nameOf(r.member_id)).sort((a, b) => a.localeCompare(b));
+    const goingFull = answers.filter((r) => r.status === "in").map((r) => fullNameOf(r.member_id));
     const now = Date.now();
     const started = new Date(h.starts_at).getTime() <= now;
     const photos = state.photos.filter((p) => p.hangout_id === h.id);
     const q = started ? null : quorum(plan, h, going.length, now);
     const clock = (t) => new Date(t).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
-    const quorumLine = q ? el("p", { class: "kicker" + (q.state === "off" ? "" : " accent") },
-      q.label + " · " + going.length + " of " + plan.min_in + " in" + (q.deadline ? " · decides " + clock(q.deadline) : "")) : null;
+    const quorumLine = q ? el("p", {}, el("span", { class: "quorum" + (q.state === "off" ? " off" : "") },
+      q.label + " · " + going.length + " of " + plan.min_in + " going" + (q.deadline ? " · decides " + clock(q.deadline) : ""))) : null;
     const anyway = q && q.state === "off" && h.decision === "off"
-      ? el("button", { class: "outline-btn", onclick: () => itsOnAnyway(h) }, "It's on anyway") : null;
+      ? el("button", { class: "btn outline", onclick: () => itsOnAnyway(h) }, "It's on anyway") : null;
 
     const rsvp = started ? null : el("div", { class: "rsvp", role: "group", "aria-label": "Your answer" },
-      STATUSES.map(([value, label]) => el("button", {
-        class: (mine && mine.status === value ? "on " : "") + value, "aria-pressed": mine && mine.status === value ? "true" : "false",
-        onclick: () => answer(h, mine && mine.status === value ? "" : value),
-      }, label)));
+      STATUSES.map(([value, label]) => {
+        const on = mine && mine.status === value;
+        return el("button", {
+          class: (on ? "on " : "") + value, "aria-pressed": on ? "true" : "false",
+          onclick: () => answer(h, on ? "" : value),
+        }, on ? icon("check", 13) : null, label);
+      }));
 
     let upload = null;
     if (dropOpen(h, now)) {
       const input = el("input", { type: "file", accept: "image/*", multiple: true, onchange: (e) => addPhotos(h, e.target.files) });
-      upload = el("label", { class: "upload" }, input, el("span", {}, "+ Add your photos"));
+      upload = el("label", { class: "upload btn outline" }, input, icon("camera"), "Add your photos");
     }
 
-    return el("div", { class: "hangout" },
-      el("p", { class: "kicker accent" }, when(h.starts_at)),
-      el("h2", {}, (plan.emoji ? plan.emoji + " " : "") + plan.title),
-      plan.place ? el("p", { class: "meta" }, plan.place, " · ",
-        el("a", { href: directions(plan.place), target: "_blank", rel: "noopener" }, "Directions")) : null,
-      h.note ? el("p", { class: "note" }, "“" + h.note + "”") : null,
-      quorumLine,
-      anyway,
-      rsvp,
-      el("p", { class: "who" }, going.length ? going.join(", ") + " · " + tally(answers) : tally(answers)),
-      photos.length ? el("div", { class: "photos" }, photos.map((p) => state.photoURLs[p.path]
-        ? el("img", { src: state.photoURLs[p.path], alt: "Photo from " + nameOf(p.member_id), loading: "lazy" }) : null)) : null,
-      upload,
-    );
+    const counts = tally(answers);
+    return el("div", { class: "card" },
+      el("div", { class: "night-top" },
+        el("span", { class: "tile", "aria-hidden": "true" }, plan.emoji || "📅"),
+        el("div", { class: "night-text" },
+          el("p", { class: "night-when" }, h.cancelled ? "Cancelled" : countdown(h.starts_at, h.duration_minutes, now)),
+          el("h2", { class: "night-title" + (h.cancelled ? " cancelled" : "") }, plan.title),
+          el("p", { class: "night-sub" }, when(h.starts_at)))),
+      el("div", { class: "night-body" },
+        plan.place ? el("div", { class: "place" }, icon("pin", 18), el("span", { class: "grow" }, plan.place),
+          el("a", { class: "pill-link", href: directions(plan.place), target: "_blank", rel: "noopener" }, icon("car", 14), "Directions")) : null,
+        h.note ? el("p", { class: "note" }, h.note) : null,
+        quorumLine,
+        anyway,
+        rsvp,
+        el("div", {},
+          el("div", { class: "who" }, avatarRow(goingFull), el("span", { class: "tally" + (going.length ? " some" : "") }, counts)),
+          going.length ? el("p", { class: "names" }, going.join(", ")) : null),
+        photos.length ? el("div", { class: "photos" }, photos.map((p) => state.photoURLs[p.path]
+          ? el("img", { src: state.photoURLs[p.path], alt: "Photo from " + nameOf(p.member_id), loading: "lazy" }) : null)) : null,
+        upload));
   }
 
   async function itsOnAnyway(h) {
@@ -484,9 +564,11 @@
       try {
         const id = newId();
         const path = `${state.crewId}/${id}.jpg`;
-        const jpeg = await toJPEG(file);
+        const jpeg = await toJPEG(file, 1440, 0.72);
         const up = await db.storage.from("photos").upload(path, jpeg, { contentType: "image/jpeg", upsert: true });
         if (up.error) throw up.error;
+        const thumb = await toJPEG(file, 360, 0.7); // best effort: tiles fall back to the photo itself
+        if (thumb) await db.storage.from("photos").upload(path.replace(/\.jpg$/, "_t.jpg"), thumb, { contentType: "image/jpeg", upsert: true });
         const now = new Date().toISOString();
         const ins = await db.from("photos").insert({ id, crew_id: state.crewId, hangout_id: h.id, member_id: state.memberId,
           path, deleted: false, created_at: now, updated_at: now });
@@ -500,7 +582,7 @@
   }
 
   function alertInline(message) {
-    const note = el("p", { class: "error", role: "alert" }, message);
+    const note = el("p", { class: "toast error", role: "alert" }, message);
     root.prepend(note);
     setTimeout(() => note.remove(), 5000);
   }
