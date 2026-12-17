@@ -200,14 +200,22 @@
     auth: { persistSession: true, autoRefreshToken: true, storageKey: "crew-web-session" },
   });
 
-  let state = { crewId: null, crewName: "", memberId: null, people: [], hangouts: [], plans: {}, rsvps: [], photos: [], photoURLs: {} };
+  let state = { crewId: null, crewName: "", memberId: null, people: [], hangouts: [], plans: {}, rsvps: [], photos: [], photoURLs: {}, guests: [], guestMode: false };
 
-  async function signIn() {
-    const { data } = await db.auth.getSession();
-    if (data.session) return data.session.user.id;
-    const result = await db.auth.signInAnonymously();
-    if (result.error) throw result.error;
-    return result.data.user.id;
+  // One sign-in at a time: quick taps while the first account is being made share it.
+  let signingIn = null;
+  function signIn() {
+    if (!signingIn) {
+      signingIn = (async () => {
+        const { data } = await db.auth.getSession();
+        if (data.session) return data.session.user.id;
+        const result = await db.auth.signInAnonymously();
+        if (result.error) throw result.error;
+        return result.data.user.id;
+      })();
+      signingIn.catch(() => { signingIn = null; });
+    }
+    return signingIn;
   }
 
   async function preview() {
@@ -234,8 +242,13 @@
       if (crew.my_member_id) {
         state.memberId = crew.my_member_id;
         await load();
+      } else if (nightId) {
+        // A night link from a crew you're not in: answer that night as a guest, and ask to join.
+        await showGuest(crew, await nightPreview());
+      } else if (isIPhone()) {
+        showInvite(crew); // the app first; the web is the backup
       } else {
-        showJoin(crew, await nightPreview());
+        showJoin(crew, null);
       }
     } catch (error) {
       fail(error && error.message && /fetch|network/i.test(error.message)
@@ -331,6 +344,170 @@
     );
   }
 
+  function isIPhone() {
+    return /iPhone|iPod/.test(navigator.userAgent) || (/iPad|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  }
+
+  function whoIsIn(names) {
+    const first = names.slice(0, 2).map((n) => n.split(" ")[0]);
+    if (names.length === 1) return first[0] + " is in";
+    if (names.length === 2) return first[0] + " and " + first[1] + " are in";
+    return first[0] + ", " + first[1] + " and " + (names.length - 2) + " more are in";
+  }
+
+  // ---------- invite (iPhone): the app first ----------
+  // "Get Crew" copies the invite, then opens the App Store; Crew offers to paste it on first open, and
+  // tapping the link again once Crew is installed opens it straight in the app.
+  function showInvite(crew) {
+    const joined = (crew.members || []).filter((m) => m.joined).map((m) => m.name);
+    const note = el("p", { class: "muted small", hidden: true });
+    const get = el("button", { class: "btn primary big" }, "Get Crew");
+    get.addEventListener("click", async () => {
+      get.disabled = true;
+      try {
+        await copyText(inviteLink(false));
+        note.textContent = "Invite copied. When Crew opens, tap Paste to join " + crew.name + ". Or come back and tap your invite link again.";
+      } catch (e) {
+        note.textContent = "After installing, tap your invite link again, or open Crew and enter the code " + code.slice(0, 4) + "-" + code.slice(4) + ".";
+      }
+      note.hidden = false;
+      setTimeout(() => { location.href = APP_STORE; get.disabled = false; }, 1200);
+    });
+    const open = el("a", { class: "btn outline", href: "crew://join?c=" + code }, "Already have Crew? Open it");
+    const web = el("button", { class: "linkish", onclick: () => showJoin(crew, null) }, "No iPhone? Join on the web");
+    render(
+      masthead("You're invited to", crew.name, "Crew keeps your group's nights in one place: who's going, the plan, and the photos after."),
+      joined.length ? el("div", { class: "who section" }, avatarRow(joined, 6), el("span", { class: "subtitle", style: "margin:0" }, whoIsIn(joined))) : null,
+      el("div", { class: "section stack" }, get, open, note),
+      el("div", { class: "section center" }, web),
+      el("p", { class: "muted small section" }, "By joining you agree to the ", el("a", { href: "terms.html" }, "Terms"),
+        " and ", el("a", { href: "privacy.html" }, "Privacy policy"), "."),
+      legal(),
+    );
+  }
+
+  // ---------- a night as a guest ----------
+  async function showGuest(crew, night) {
+    state.guestMode = true;
+    state.crewName = crew.name;
+    let mine = null;
+    let request = "none";
+    const { data: session } = await db.auth.getSession();
+    if (session && session.session) {
+      const [g, r] = await Promise.all([
+        db.rpc("my_guest_answer", { p_code: code, p_hangout: nightId }),
+        db.rpc("my_join_request", { p_code: code }),
+      ]);
+      if (!g.error) mine = g.data;
+      if (!r.error && r.data) request = r.data;
+      if (request === "member") { // let in since last time
+        const fresh = await preview();
+        if (fresh && fresh.my_member_id) { state.memberId = fresh.my_member_id; return load(); }
+      }
+    }
+    let status = mine ? mine.status : "";
+    const nameInput = el("input", { class: "field", type: "text", placeholder: "Your name", maxlength: "60", autocomplete: "given-name", "aria-label": "Your name" });
+    nameInput.value = mine ? mine.name : "";
+    const nameBlock = el("div", {}, el("span", { class: "label" }, "Your name"), nameInput);
+    const error = el("p", { class: "error", hidden: true });
+    const saved = el("p", { class: "muted small" });
+    const buttons = el("div", { class: "rsvp", role: "group", "aria-label": "Your answer" });
+    const requestBox = el("div", { class: "card pad stack" });
+    const over = night ? new Date(night.starts_at).getTime() + night.duration_minutes * 60e3 < Date.now() : true;
+
+    function needName() {
+      if (nameInput.value.trim()) { nameBlock.classList.remove("invalid"); return false; }
+      nameBlock.classList.add("invalid");
+      error.textContent = "Add your name first.";
+      error.hidden = false;
+      nameInput.focus();
+      return true;
+    }
+    nameInput.addEventListener("input", () => { if (nameInput.value.trim()) { nameBlock.classList.remove("invalid"); error.hidden = true; } });
+
+    function drawButtons() {
+      buttons.replaceChildren(...STATUSES.map(([value, label]) => {
+        const on = status === value;
+        return el("button", { class: (on ? "on " : "") + value, "aria-pressed": on ? "true" : "false", onclick: () => answer(value) },
+          on ? icon("check", 13) : null, label);
+      }));
+      saved.textContent = sending ? "Saving…" : status ? "Saved. You're a guest for this night only."
+        : "You'll answer as a guest, just for this night. You won't see the crew's other nights.";
+    }
+    // Answers go out one after another, so the last tap is the one that sticks.
+    let queue = Promise.resolve();
+    let sending = 0;
+    function answer(value) {
+      if (needName()) return;
+      error.hidden = true;
+      const before = status;
+      status = value;
+      sending += 1;
+      drawButtons();
+      queue = queue.then(() => send(value, before)).finally(() => { sending -= 1; drawButtons(); });
+    }
+    async function send(value, before) {
+      try { await signIn(); } catch (e) { status = before; drawButtons(); error.textContent = "Couldn't save. Check your connection and try again."; error.hidden = false; return; }
+      const { error: err } = await db.rpc("guest_answer", { p_code: code, p_hangout: nightId, p_name: nameInput.value.trim(), p_status: value });
+      if (err) {
+        status = before;
+        drawButtons();
+        error.textContent = /already in this crew/.test(err.message) ? "You're already in this crew. Reload to answer as yourself."
+          : /removed/.test(err.message) ? "This link doesn't work for you anymore."
+          : /too many guests/.test(err.message) ? "This night has as many guests as it can take."
+          : /night not found/.test(err.message) ? "This night is over or no longer on."
+          : "Couldn't save. Check your connection and try again.";
+        error.hidden = false;
+      }
+    }
+    function drawRequest() {
+      const crewName = crew.name;
+      const head = el("p", { class: "kicker" }, "Every night with " + crewName);
+      if (request === "pending") {
+        requestBox.replaceChildren(head, el("p", {}, "Asked. Once you're let in, this page shows the whole crew."));
+      } else if (request === "declined") {
+        requestBox.replaceChildren(head, el("p", { class: "muted" }, crewName + " didn't add you this time. You can still answer nights you're sent."));
+      } else {
+        const ask = el("button", { class: "btn outline" }, "Ask to join " + crewName);
+        ask.addEventListener("click", async () => {
+          if (needName()) return;
+          ask.disabled = true;
+          try { await signIn(); } catch (e) { ask.disabled = false; return; }
+          const { data, error: err } = await db.rpc("request_join", { p_code: code, p_name: nameInput.value.trim() });
+          if (err) { ask.disabled = false; error.textContent = /removed/.test(err.message) ? "This link doesn't work for you anymore." : "Couldn't ask. Try again in a minute."; error.hidden = false; return; }
+          request = data || "pending";
+          if (request === "member") return main();
+          drawRequest();
+        });
+        requestBox.replaceChildren(head, el("p", { class: "muted" }, "Ask to join and the person who made the crew can let you in."), ask);
+      }
+    }
+    drawButtons();
+    drawRequest();
+
+    const going = night ? (night.going || 0) + (night.guests_going || 0) : 0;
+    const nightCard = night ? el("div", { class: "card" },
+      el("div", { class: "night-top" },
+        el("span", { class: "tile", "aria-hidden": "true" }, night.emoji || "📅"),
+        el("div", { class: "night-text" },
+          el("p", { class: "night-when" }, night.cancelled ? "Cancelled" : when(night.starts_at)),
+          el("p", { class: "night-title" + (night.cancelled ? " cancelled" : "") }, night.title),
+          night.place ? el("p", { class: "night-sub" }, night.place) : null)),
+      el("div", { class: "night-body" },
+        el("p", { class: "tally" + (going ? " some" : "") }, going === 1 ? "1 going so far" : going + " going so far"))) : null;
+
+    render(
+      masthead(crew.name + " invited you to", night ? night.title : crew.name, night ? null : "This night isn't on anymore."),
+      nightCard,
+      night && !night.cancelled && !over ? el("div", { class: "section stack" }, nameBlock, el("p", { class: "kicker" }, "Are you going?"), buttons, saved) : null,
+      el("div", { class: "section stack" }, error, requestBox),
+      el("p", { class: "muted small section" }, "By answering you agree to the ", el("a", { href: "terms.html" }, "Terms"),
+        " and ", el("a", { href: "privacy.html" }, "Privacy policy"), "."),
+      appBlock(false),
+      legal(),
+    );
+  }
+
   // ---------- the app ----------
   // "Get Crew for iPhone" copies the invite (and, once you've joined, a one-time code that brings
   // you over as the same person), then opens the App Store. After installing, the app's
@@ -339,6 +516,8 @@
 
   async function inviteLink(joined) {
     let link = location.origin + location.pathname + "?c=" + code;
+    // A guest's link keeps the night, so the app opens it as a guest too (not as a crew invite).
+    if (!joined && nightId && state.guestMode) link += "&n=" + nightId;
     if (joined && state.crewId) {
       const { data, error } = await db.rpc("create_handoff", { p_crew: state.crewId });
       if (!error && data) link += "&h=" + encodeURIComponent(data);
@@ -383,7 +562,9 @@
       el("div", { class: "card pad stack" },
         el("p", { class: "muted" }, joined
           ? "Continue in the app as yourself, with reminders, the widget and your crew's chapters. Your answers and photos come with you."
-          : "Join in the app instead for reminders, the widget and your crew's chapters."),
+          : state.guestMode
+            ? "Answer this night from the app instead, with a reminder before it starts."
+            : "Join in the app instead for reminders, the widget and your crew's chapters."),
         get, open, note));
   }
 
@@ -418,12 +599,14 @@
     });
     const ids = state.hangouts.map((h) => h.id);
     if (ids.length) {
-      const [rsvps, photos] = await Promise.all([
+      const [rsvps, photos, guests] = await Promise.all([
         db.from("rsvps").select("hangout_id,member_id,status").in("hangout_id", ids),
         db.from("photos").select("id,hangout_id,member_id,path,created_at").in("hangout_id", ids).eq("deleted", false).order("created_at"),
+        db.from("guests").select("hangout_id,name,status").in("hangout_id", ids).eq("removed", false),
       ]);
       state.rsvps = rsvps.data || [];
       state.photos = photos.data || [];
+      state.guests = guests.error ? [] : (guests.data || []);
       const paths = state.photos.map((p) => p.path).filter((p) => !state.photoURLs[p]);
       if (paths.length) {
         // The small copy (about 25 KB) where there is one; photos added before it existed use the photo itself.
@@ -441,6 +624,7 @@
     } else {
       state.rsvps = [];
       state.photos = [];
+      state.guests = [];
     }
     drawCrew();
   }
@@ -489,15 +673,17 @@
     const plan = state.plans[h.plan_id];
     const answers = state.rsvps.filter((r) => r.hangout_id === h.id);
     const mine = answers.find((r) => r.member_id === state.memberId);
-    const going = answers.filter((r) => r.status === "in").map((r) => nameOf(r.member_id)).sort((a, b) => a.localeCompare(b));
+    const guestsGoing = (state.guests || []).filter((g) => g.hangout_id === h.id && g.status === "in").map((g) => g.name.split(" ")[0] + " (guest)");
+    const going = answers.filter((r) => r.status === "in").map((r) => nameOf(r.member_id)).sort((a, b) => a.localeCompare(b)).concat(guestsGoing);
     const goingFull = answers.filter((r) => r.status === "in").map((r) => fullNameOf(r.member_id));
     const now = Date.now();
     const started = new Date(h.starts_at).getTime() <= now;
     const photos = state.photos.filter((p) => p.hangout_id === h.id);
-    const q = started ? null : quorum(plan, h, going.length, now);
+    const membersGoing = going.length - guestsGoing.length; // "It's on" counts the crew, not guests
+    const q = started ? null : quorum(plan, h, membersGoing, now);
     const clock = (t) => new Date(t).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
     const quorumLine = q ? el("p", {}, el("span", { class: "quorum" + (q.state === "off" ? " off" : "") },
-      q.label + " · " + going.length + " of " + plan.min_in + " going" + (q.deadline ? " · decides " + clock(q.deadline) : ""))) : null;
+      q.label + " · " + membersGoing + " of " + plan.min_in + " going" + (q.deadline ? " · decides " + clock(q.deadline) : ""))) : null;
     const anyway = q && q.state === "off" && h.decision === "off"
       ? el("button", { class: "btn outline", onclick: () => itsOnAnyway(h) }, "It's on anyway") : null;
 
@@ -516,7 +702,9 @@
       upload = el("label", { class: "upload btn outline" }, input, icon("camera"), "Add your photos");
     }
 
-    const counts = tally(answers);
+    const guestCount = guestsGoing.length ? guestsGoing.length + (guestsGoing.length === 1 ? " guest" : " guests") : "";
+    const memberCounts = tally(answers);
+    const counts = !guestCount ? memberCounts : memberCounts === "No one yet" ? guestCount + " going" : memberCounts + " · " + guestCount;
     return el("div", { class: "card" },
       el("div", { class: "night-top" },
         el("span", { class: "tile", "aria-hidden": "true" }, plan.emoji || "📅"),

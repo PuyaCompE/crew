@@ -166,3 +166,10 @@ footer a { color: var(--muted); font-weight: 600; }
 .doc .note { background: none; padding: 0; color: var(--muted); font-size: 15px; margin-bottom: 14px; }
 .doc ul { padding-left: 20px; margin: 8px 0; } .doc li { margin: 6px 0; }
 .doc footer { border-top: 1px solid var(--rule); padding-top: 14px; }
+
+/* Invites (app first) and guests */
+.btn.big { min-height: 56px; font-size: 18px; }
+.linkish { background: none; border: 0; padding: 8px; font: 600 15px var(--sans); color: var(--muted); text-decoration: underline; cursor: pointer; }
+.center { text-align: center; }
+.invalid .field { border-color: var(--error); background: color-mix(in srgb, var(--error) 6%, var(--sheet)); }
+.invalid .label { color: var(--error); }
