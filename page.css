@@ -173,3 +173,33 @@ footer a { color: var(--muted); font-weight: 600; }
 .center { text-align: center; }
 .invalid .field { border-color: var(--error); background: color-mix(in srgb, var(--error) 6%, var(--sheet)); }
 .invalid .label { color: var(--error); }
+
+/* ---------- Crew+ on the web: spots, whose turn, chip in, date votes (same as the app) ---------- */
+.crew-emoji { margin-right: 10px; }
+.spots { font: 600 14px var(--sans); color: var(--muted); }
+.spots.waiting { color: var(--maybe); background: var(--maybe-soft); border-radius: 12px; padding: 10px 12px; }
+.turn { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 600 15px var(--sans); }
+.turn-role { padding: 4px 10px; border-radius: 999px; background: var(--tile); color: var(--accent); font: 700 12px var(--sans); }
+.chipin { border-top: 1px solid var(--rule); padding-top: 14px; }
+.chipin > * + * { margin-top: 6px; }
+.chip-each { font: 800 24px/1.2 var(--sans); }
+.pay-list { margin-top: 10px; }
+.pay-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.pay-row + .pay-row { border-top: 1px solid var(--rule); }
+.pay-row .grow { flex: 1; min-width: 0; font: 600 15px var(--sans); }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; border: 0; background: none;
+        font: 700 13px var(--sans); color: var(--muted); cursor: pointer; white-space: nowrap; }
+span.chip { cursor: default; }
+.chip svg { width: 12px; height: 12px; }
+.chip.paid { color: var(--going); }
+.chip.waiting { color: var(--maybe); }
+.chip.confirm { background: var(--going); color: var(--on-strong); }
+.pay-title { font: 700 15px var(--sans); margin-top: 12px; }
+.pay-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.poll-option { padding: 12px 0; }
+.poll-option + .poll-option { border-top: 1px solid var(--rule); }
+.poll-option > * + * { margin-top: 8px; }
+.poll-head { display: flex; align-items: center; gap: 8px; font: 600 15px var(--sans); }
+.poll-head .grow { flex: 1; }
+.best { font: 700 11px var(--sans); color: var(--going); background: var(--going-soft); padding: 3px 8px; border-radius: 999px; }
+.rsvp.small button { min-height: 40px; font-size: 14px; }

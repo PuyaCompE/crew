@@ -9,6 +9,15 @@
   const DROP_HOURS = 24;
   const LOOK_AHEAD_DAYS = 21;
   const STATUSES = [["in", "Going"], ["maybe", "Maybe"], ["out", "Can't go"]];
+  const Rules = window.CrewRules;
+  const PAY_FIELDS = "pay_venmo,pay_cashtag,pay_paypal,pay_apple_cash,pay_zelle";
+  const PLAN_FIELDS = "id,title,emoji,place,archived,deleted,min_in,decide_hours,quorum_since,weekdays,interval_weeks,month_week," +
+    "hour,minute,duration_minutes,time_zone,start_date,one_off_at,rotation_label,rotation_members,rotation_start,max_going," +
+    "cost_cents,payer_member,poll_options";
+  const NIGHT_FIELDS = "id,plan_id,starts_at,duration_minutes,cancelled,note,deleted,decision,turn_member,cost_cents,max_going";
+  // A change's time: now, or just after the version it replaces if this device's clock runs behind
+  // (the server keeps the newer edit).
+  const stamp = (previous) => new Date(Math.max(Date.now(), previous ? new Date(previous).getTime() + 1 : 0)).toISOString();
 
   // ---------- tiny DOM helpers (text is always set with textContent, never HTML) ----------
   function el(tag, attrs, ...children) {
@@ -86,13 +95,13 @@
     render(
       el("img", { class: "logo", src: "logo.svg", alt: "", width: 56, height: 56 }),
       el("div", { class: "masthead" },
-        kicker("Crew · Friend traditions"),
-        el("h1", { class: "big" }, "Keep your crew's traditions going."),
+        kicker("Crew · Same people. Same night."),
+        el("h1", { class: "big" }, "Keep your crew's plans going."),
         el("p", { class: "subtitle" }, "Taco Tuesdays, Sunday hoops, the monthly dinner. Crew keeps track of who's going, and the night's photos, for the plans your friends never want to miss.")),
       el("div", { class: "card features" },
         feature("✅", "Going, Maybe or Can't go in one tap"),
-        feature("📸", "A 24-hour photo drop after every night"),
-        feature("📖", "Chapters, a yearly Wrapped and a yearbook"),
+        feature("📸", "Everyone's photos, kept with each night"),
+        feature("📖", "Memories, a year recap and a yearbook"),
         feature("🔗", "Friends without the app can join from a link")),
       el("div", { class: "section" },
         el("a", { class: "btn primary", href: "https://apps.apple.com/app/id6847851746" }, "Get Crew for iPhone")),
@@ -124,15 +133,15 @@
   function quorum(plan, hangout, going, now) {
     const min = plan.min_in || 0;
     if (min <= 0 || hangout.cancelled) return null;
-    if (hangout.decision === "on") return { state: "on", label: "It's on" };
+    if (hangout.decision === "on") return { state: "on", label: "It's happening" };
     if (hangout.decision === "off") return { state: "off", label: "Called off" };
     const deadline = new Date(hangout.starts_at).getTime() - (plan.decide_hours || 3) * 3600e3;
     if (!plan.quorum_since || deadline < new Date(plan.quorum_since).getTime()) return null;
     if (now < deadline) {
-      return going >= min ? { state: "track", label: "On track", deadline }
-        : { state: "needs", label: "Needs " + (min - going) + " more", deadline };
+      return going >= min ? { state: "track", label: "Enough are going", deadline }
+        : { state: "needs", label: min - going === 1 ? "Needs 1 more person" : "Needs " + (min - going) + " more people", deadline };
     }
-    return going >= min ? { state: "on", label: "It's on" } : { state: "off", label: "Called off" };
+    return going >= min ? { state: "on", label: "It's happening" } : { state: "off", label: "Called off" };
   }
   function dropOpen(hangout, now) {
     const start = new Date(hangout.starts_at).getTime();
@@ -180,7 +189,9 @@
   }
 
   // ---------- start ----------
-  const code = parseCode(new URLSearchParams(location.search).get("c"));
+  // The link's code: a crew's invite, or (in a night link) that night's own code, which opens only the night.
+  // Once you're in the crew it becomes the crew's invite code.
+  let code = parseCode(new URLSearchParams(location.search).get("c"));
   // The night this link is about, if any (a UUID; anything else is ignored).
   const nightId = (() => {
     const raw = (new URLSearchParams(location.search).get("n") || "").trim().toLowerCase();
@@ -200,7 +211,8 @@
     auth: { persistSession: true, autoRefreshToken: true, storageKey: "crew-web-session" },
   });
 
-  let state = { crewId: null, crewName: "", memberId: null, people: [], hangouts: [], plans: {}, rsvps: [], photos: [], photoURLs: {}, guests: [], guestMode: false };
+  let state = { crewId: null, crewName: "", crewEmoji: "", memberId: null, people: [], hangouts: [], plans: {}, rsvps: [], photos: [],
+    photoURLs: {}, guests: [], chips: [], polls: [], votes: [], guestMode: false };
 
   // One sign-in at a time: quick taps while the first account is being made share it.
   let signingIn = null;
@@ -235,16 +247,22 @@
     try {
       // No account until someone joins: just looking at an invite doesn't count as a user.
       // A returning visitor's saved session still says who they are.
-      const crew = await preview();
-      if (!crew) return fail("This invite doesn't match a crew anymore. Ask for a new link.");
-      state.crewId = crew.crew_id;
-      state.crewName = crew.name;
-      if (crew.my_member_id) {
+      const crew = await preview(); // null for a night's own code
+      const night = nightId ? await nightPreview() : null;
+      if (!crew && !night) {
+        return fail(nightId ? "This night isn't on anymore, or the link is out of date. Ask for a new one."
+          : "This invite doesn't match a crew anymore. Ask for a new link.");
+      }
+      if (crew) { state.crewId = crew.crew_id; state.crewName = crew.name; }
+      if (crew && crew.my_member_id) {
         state.memberId = crew.my_member_id;
+        await load();
+      } else if (night && night.me) {
+        enterAsMember(night);
         await load();
       } else if (nightId) {
         // A night link from a crew you're not in: answer that night as a guest, and ask to join.
-        await showGuest(crew, await nightPreview());
+        await showGuest(crew || { name: night.crew_name, members: [] }, night);
       } else if (isIPhone()) {
         showInvite(crew); // the app first; the web is the backup
       } else {
@@ -256,6 +274,15 @@
         : "Couldn't open this invite right now. Try again in a minute.");
       console.error(error);
     }
+  }
+
+  // You're in the crew: from here on the page uses the crew's invite code, not the night's own code.
+  function enterAsMember(night) {
+    code = night.invite_code || code;
+    state.crewId = night.crew_id;
+    state.crewName = night.crew_name || state.crewName;
+    state.memberId = night.me;
+    state.guestMode = false;
   }
 
   // ---------- join ----------
@@ -402,7 +429,9 @@
       if (!r.error && r.data) request = r.data;
       if (request === "member") { // let in since last time
         const fresh = await preview();
-        if (fresh && fresh.my_member_id) { state.memberId = fresh.my_member_id; return load(); }
+        if (fresh && fresh.my_member_id) { state.crewId = fresh.crew_id; state.memberId = fresh.my_member_id; state.guestMode = false; return load(); }
+        const freshNight = await nightPreview();
+        if (freshNight && freshNight.me) { enterAsMember(freshNight); return load(); }
       }
     }
     let status = mine ? mine.status : "";
@@ -545,7 +574,8 @@
         await copyText(link);
         note.textContent = "Invite copied. After installing, open Crew and tap Paste invite.";
       } catch (e) {
-        note.textContent = "After installing, open Crew and enter the code " + code.slice(0, 4) + "-" + code.slice(4) + ".";
+        note.textContent = state.guestMode ? "After installing, tap your link again to open this night in Crew."
+          : "After installing, open Crew and enter the code " + code.slice(0, 4) + "-" + code.slice(4) + ".";
       }
       note.hidden = false;
       await link;
@@ -561,10 +591,10 @@
       el("div", { class: "section-head" }, "On iPhone?"),
       el("div", { class: "card pad stack" },
         el("p", { class: "muted" }, joined
-          ? "Continue in the app as yourself, with reminders, the widget and your crew's chapters. Your answers and photos come with you."
+          ? "Continue in the app as yourself, with reminders, the widget and your crew's memories. Your answers and photos come with you."
           : state.guestMode
             ? "Answer this night from the app instead, with a reminder before it starts."
-            : "Join in the app instead for reminders, the widget and your crew's chapters."),
+            : "Join in the app instead for reminders, the widget and your crew's memories."),
         get, open, note));
   }
 
@@ -578,16 +608,18 @@
     const now = Date.now();
     const from = new Date(now - DROP_HOURS * 3600e3).toISOString();
     const to = new Date(now + LOOK_AHEAD_DAYS * 86400e3).toISOString();
-    const [people, plans, hangouts] = await Promise.all([
-      db.from("members").select("id,name,user_id,removed").eq("crew_id", state.crewId).eq("removed", false).order("name"),
-      db.from("plans").select("id,title,emoji,place,archived,deleted,min_in,decide_hours,quorum_since").eq("crew_id", state.crewId),
-      db.from("hangouts").select("id,plan_id,starts_at,duration_minutes,cancelled,note,deleted,decision")
+    const [people, plans, hangouts, crewRow] = await Promise.all([
+      db.from("members").select("id,name,user_id,removed," + PAY_FIELDS).eq("crew_id", state.crewId).eq("removed", false).order("name"),
+      db.from("plans").select(PLAN_FIELDS).eq("crew_id", state.crewId),
+      db.from("hangouts").select(NIGHT_FIELDS)
         .eq("crew_id", state.crewId).eq("deleted", false).gte("starts_at", from).lte("starts_at", to).order("starts_at"),
+      db.from("crews").select("kit").eq("id", state.crewId).maybeSingle(),
     ]);
     for (const r of [people, plans, hangouts]) if (r.error) return fail("Couldn't load your crew. Try again in a minute.");
+    state.crewEmoji = Rules.crewEmoji(crewRow.data && crewRow.data.kit);
     // A linked night further out than the usual window still opens.
     if (nightId && !hangouts.data.some((h) => h.id === nightId)) {
-      const extra = await db.from("hangouts").select("id,plan_id,starts_at,duration_minutes,cancelled,note,deleted,decision")
+      const extra = await db.from("hangouts").select(NIGHT_FIELDS)
         .eq("crew_id", state.crewId).eq("id", nightId).eq("deleted", false);
       if (!extra.error && extra.data) hangouts.data.push(...extra.data);
     }
@@ -597,14 +629,23 @@
       const plan = state.plans[h.plan_id];
       return plan && !plan.deleted && !plan.archived;
     });
+    // "When works?" votes still open.
+    state.polls = plans.data.filter((p) => !p.deleted && !p.archived && (p.poll_options || []).length &&
+      Math.max(...p.poll_options.map((o) => new Date(o).getTime())) + (p.duration_minutes || 0) * 60e3 >= now);
+    const votes = state.polls.length
+      ? await db.from("poll_votes").select("plan_id,member_id,option_at,answer,updated_at").in("plan_id", state.polls.map((p) => p.id))
+      : { data: [] };
+    state.votes = votes.error ? [] : (votes.data || []);
     const ids = state.hangouts.map((h) => h.id);
     if (ids.length) {
-      const [rsvps, photos, guests] = await Promise.all([
-        db.from("rsvps").select("hangout_id,member_id,status").in("hangout_id", ids),
+      const [rsvps, photos, guests, chips] = await Promise.all([
+        db.from("rsvps").select("hangout_id,member_id,status,updated_at").in("hangout_id", ids),
         db.from("photos").select("id,hangout_id,member_id,path,created_at").in("hangout_id", ids).eq("deleted", false).order("created_at"),
         db.from("guests").select("hangout_id,name,status").in("hangout_id", ids).eq("removed", false),
+        db.from("chips").select("hangout_id,member_id,paid,confirmed,updated_at").in("hangout_id", ids),
       ]);
       state.rsvps = rsvps.data || [];
+      state.chips = chips.error ? [] : (chips.data || []);
       state.photos = photos.data || [];
       state.guests = guests.error ? [] : (guests.data || []);
       const paths = state.photos.map((p) => p.path).filter((p) => !state.photoURLs[p]);
@@ -625,6 +666,7 @@
       state.rsvps = [];
       state.photos = [];
       state.guests = [];
+      state.chips = [];
     }
     drawCrew();
   }
@@ -651,7 +693,9 @@
       trailing ? el("span", { class: "trail" }, trailing) : null);
 
     if (linked) sections.push(el("div", { class: "section" }, head(linked.cancelled ? "This night (cancelled)" : "This night"), drawHangout(linked)));
-    if (drops.length) sections.push(el("div", { class: "section" }, head("Photo drop open"), drops.map(drawHangout)));
+    if (state.polls.length) sections.push(el("div", { class: "section" }, head("Vote on a date", state.polls.length > 1 ? String(state.polls.length) : null),
+      state.polls.map(drawPoll)));
+    if (drops.length) sections.push(el("div", { class: "section" }, head("Add your photos"), drops.map(drawHangout)));
     sections.push(el("div", { class: "section" }, head(linked ? "Also coming up" : "Coming up", upcoming.length ? String(upcoming.length) : null),
       upcoming.length ? upcoming.map(drawHangout) : el("div", { class: "card pad" }, el("p", { class: "muted" }, "Nothing on the calendar yet."))));
 
@@ -659,7 +703,7 @@
     render(
       el("div", { class: "masthead" },
         kicker(me ? "Hi " + me.name.split(" ")[0] : "Crew"),
-        el("h1", {}, state.crewName),
+        el("h1", {}, state.crewEmoji ? el("span", { class: "crew-emoji", "aria-hidden": "true" }, state.crewEmoji) : null, state.crewName),
         el("div", { class: "who", style: "margin-top:8px" }, avatarRow(people, 6),
           el("span", { class: "subtitle", style: "margin:0" }, people.length === 1 ? "1 person" : people.length + " people"))),
       sections,
@@ -674,18 +718,25 @@
     const answers = state.rsvps.filter((r) => r.hangout_id === h.id);
     const mine = answers.find((r) => r.member_id === state.memberId);
     const guestsGoing = (state.guests || []).filter((g) => g.hangout_id === h.id && g.status === "in").map((g) => g.name.split(" ")[0] + " (guest)");
-    const going = answers.filter((r) => r.status === "in").map((r) => nameOf(r.member_id)).sort((a, b) => a.localeCompare(b)).concat(guestsGoing);
-    const goingFull = answers.filter((r) => r.status === "in").map((r) => fullNameOf(r.member_id));
+    // Crew+ Spots: the first to say Going get the spots; the rest wait in line (same rule as the app).
+    const live = new Set(state.people.map((p) => p.id));
+    const limit = Rules.spotsLimit(plan, h);
+    const line = Rules.lineup(answers.filter((r) => r.status === "in" && live.has(r.member_id))
+      .map((r) => ({ member: r.member_id, since: r.updated_at || h.starts_at })), limit);
+    const inside = line.inside;
+    const going = inside.map(nameOf).sort((a, b) => a.localeCompare(b)).concat(guestsGoing);
+    const goingFull = inside.map(fullNameOf);
+    const myPlace = line.waitlist.indexOf(state.memberId);
     const now = Date.now();
     const started = new Date(h.starts_at).getTime() <= now;
     const photos = state.photos.filter((p) => p.hangout_id === h.id);
-    const membersGoing = going.length - guestsGoing.length; // "It's on" counts the crew, not guests
+    const membersGoing = inside.length; // a minimum counts the crew with a spot, not guests
     const q = started ? null : quorum(plan, h, membersGoing, now);
     const clock = (t) => new Date(t).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
     const quorumLine = q ? el("p", {}, el("span", { class: "quorum" + (q.state === "off" ? " off" : "") },
       q.label + " · " + membersGoing + " of " + plan.min_in + " going" + (q.deadline ? " · decides " + clock(q.deadline) : ""))) : null;
     const anyway = q && q.state === "off" && h.decision === "off"
-      ? el("button", { class: "btn outline", onclick: () => itsOnAnyway(h) }, "It's on anyway") : null;
+      ? el("button", { class: "btn outline", onclick: () => itsOnAnyway(h) }, "Do it anyway") : null;
 
     const rsvp = started ? null : el("div", { class: "rsvp", role: "group", "aria-label": "Your answer" },
       STATUSES.map(([value, label]) => {
@@ -703,7 +754,19 @@
     }
 
     const guestCount = guestsGoing.length ? guestsGoing.length + (guestsGoing.length === 1 ? " guest" : " guests") : "";
-    const memberCounts = tally(answers);
+    const memberCounts = tally(answers.filter((r) => r.status !== "in" || inside.includes(r.member_id)));
+    const spotsLine = limit > 0 && !h.cancelled ? el("p", { class: "spots" + (myPlace >= 0 ? " waiting" : "") },
+      myPlace >= 0 ? "You're #" + (myPlace + 1) + " on the waitlist. If a spot opens, you're in."
+        : inside.length >= limit ? "Full · " + limit + " spots" + (line.waitlist.length ? " · " + line.waitlist.length + " waiting" : "")
+        : (limit - inside.length) + " of " + limit + " spots left") : null;
+    const waitNames = line.waitlist.length ? el("p", { class: "names" }, "Waitlist: " + line.waitlist.map(nameOf).join(", ")) : null;
+    const cantGo = new Set(answers.filter((r) => r.status === "out").map((r) => r.member_id));
+    const up = h.cancelled ? null : Rules.nightTurn(plan, h, live, cantGo);
+    const turnLine = up ? el("p", { class: "turn" }, el("span", { class: "turn-role" }, up.role),
+      up.member === state.memberId ? "Your turn" : fullNameOf(up.member),
+      up.coveringFor ? el("span", { class: "muted" }, " · covering for " + nameOf(up.coveringFor))
+        : up.isSwap ? el("span", { class: "muted" }, " · swapped") : null) : null;
+    const chip = h.cancelled ? null : drawChipIn(plan, h, inside, started);
     const counts = !guestCount ? memberCounts : memberCounts === "No one yet" ? guestCount + " going" : memberCounts + " · " + guestCount;
     return el("div", { class: "card" },
       el("div", { class: "night-top" },
@@ -716,15 +779,141 @@
         plan.place ? el("div", { class: "place" }, icon("pin", 18), el("span", { class: "grow" }, plan.place),
           el("a", { class: "pill-link", href: directions(plan.place), target: "_blank", rel: "noopener" }, icon("car", 14), "Directions")) : null,
         h.note ? el("p", { class: "note" }, h.note) : null,
+        turnLine,
         quorumLine,
         anyway,
         rsvp,
+        spotsLine,
         el("div", {},
           el("div", { class: "who" }, avatarRow(goingFull), el("span", { class: "tally" + (going.length ? " some" : "") }, counts)),
-          going.length ? el("p", { class: "names" }, going.join(", ")) : null),
+          going.length ? el("p", { class: "names" }, going.join(", ")) : null,
+          waitNames),
+        chip,
         photos.length ? el("div", { class: "photos" }, photos.map((p) => state.photoURLs[p.path]
           ? el("img", { src: state.photoURLs[p.path], alt: "Photo from " + nameOf(p.member_id), loading: "lazy" }) : null)) : null,
         upload));
+  }
+
+  // ---------- Crew+ Chip in: each share, who's paid, ways to pay, and "I paid" ----------
+  function drawChipIn(plan, h, inside, started) {
+    const total = h.cost_cents != null ? h.cost_cents : (plan.cost_cents || 0);
+    if (!(total > 0)) return null;
+    const payer = state.people.find((p) => p.id === plan.payer_member) || null;
+    const iCollect = payer && payer.id === state.memberId;
+    const canMark = !payer || iCollect;
+    const each = Rules.share(total, Math.max(inside.length, 1));
+    const chipOf = (id) => state.chips.find((c) => c.hangout_id === h.id && c.member_id === id);
+    const paid = (id) => (payer && id === payer.id) || !!(chipOf(id) || {}).paid;
+    const confirmed = (id) => (payer && id === payer.id) || (paid(id) && (!!(chipOf(id) || {}).confirmed || !payer));
+    const note = plan.emoji + " " + plan.title + ", " + new Date(h.starts_at).toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
+
+    const rows = inside.map((id) => {
+      let status;
+      if (payer && id === payer.id) status = el("span", { class: "muted small" }, "Collecting");
+      else if (confirmed(id)) {
+        status = canMark ? el("button", { class: "chip paid", onclick: () => setChip(h, id, false) }, icon("check", 12), "Paid")
+          : el("span", { class: "chip paid" }, icon("check", 12), "Paid");
+      } else if (paid(id)) {
+        status = iCollect ? el("button", { class: "chip confirm", onclick: () => setChip(h, id, true, true) }, "Says paid · Confirm")
+          : id === state.memberId ? el("button", { class: "chip waiting", onclick: () => setChip(h, id, false) }, "Waiting for " + payer.name.split(" ")[0] + " · Undo")
+          : el("span", { class: "chip waiting" }, "Says paid");
+      } else {
+        status = canMark ? el("button", { class: "chip", onclick: () => setChip(h, id, true, !payer || iCollect) }, "Not yet")
+          : el("span", { class: "chip" }, "Not yet");
+      }
+      return el("div", { class: "pay-row" }, avatar(fullNameOf(id)), el("span", { class: "grow" }, id === state.memberId ? "You" : fullNameOf(id)), status);
+    });
+
+    let payBlock = null;
+    if (payer && !iCollect && inside.includes(state.memberId) && !paid(state.memberId) && each > 0) {
+      const links = [
+        ["Venmo", Rules.venmoURL(payer.pay_venmo, each, note)],
+        ["Cash App", Rules.cashAppURL(payer.pay_cashtag, each)],
+        ["PayPal", Rules.paypalURL(payer.pay_paypal, each)],
+        ["Apple Cash", payer.pay_apple_cash ? "sms:" + payer.pay_apple_cash + "&body=" + encodeURIComponent(Rules.money(each) + " for " + note + " (Crew)") : null],
+      ].filter(([, url]) => url).map(([name, url]) => el("a", { class: "pill-link", href: url, target: "_blank", rel: "noopener noreferrer" }, name));
+      const zelle = payer.pay_zelle ? el("p", { class: "muted small" }, "Zelle: " + payer.pay_zelle + " (in your bank's app)") : null;
+      payBlock = el("div", { class: "stack" },
+        el("p", { class: "pay-title" }, "Pay " + payer.name.split(" ")[0] + " " + Rules.money(each)),
+        links.length ? el("div", { class: "pay-links" }, links) : null, zelle,
+        !links.length && !zelle ? el("p", { class: "muted small" }, payer.name.split(" ")[0] + " hasn't added a way to get paid yet. Pay them your way, then tap I paid.") : null,
+        el("button", { class: "btn outline", onclick: () => setChip(h, state.memberId, true, false) }, "I paid"));
+    }
+    const summary = Rules.money(total) + " total · " + (inside.length > 1 ? "split " + inside.length + " ways"
+      : inside.length === 1 ? "1 going so far" : "split between who's going") + (payer ? " · " + (iCollect ? "you collect" : payer.name.split(" ")[0] + " collects") : "");
+    return el("div", { class: "chipin" },
+      el("p", { class: "kicker" }, "Chip in"),
+      el("p", { class: "chip-each" }, inside.length ? Rules.money(each) + " each" : Rules.money(total) + " to split"),
+      el("p", { class: "muted small" }, summary),
+      rows.length ? el("div", { class: "pay-list" }, rows) : null,
+      started && !rows.length ? null : payBlock);
+  }
+
+  async function setChip(h, memberId, paid, confirmed) {
+    const before = state.chips.find((c) => c.hangout_id === h.id && c.member_id === memberId);
+    const row = { hangout_id: h.id, member_id: memberId, crew_id: state.crewId, paid, confirmed: paid && !!confirmed,
+      updated_at: stamp(before && before.updated_at) };
+    const previous = state.chips.slice();
+    state.chips = state.chips.filter((c) => c !== before).concat([row]);
+    drawCrew();
+    const { error } = await db.from("chips").upsert(row, { onConflict: "hangout_id,member_id" });
+    if (error) {
+      state.chips = previous;
+      drawCrew();
+      alertInline("Couldn't save that. Check your connection and try again.");
+    }
+  }
+
+  // ---------- When works? Everyone says which dates work; whoever made it picks one in the app. ----------
+  const VOTES = [["in", "Works"], ["maybe", "Maybe"], ["out", "Can't"]];
+  function drawPoll(plan) {
+    const live = new Set(state.people.map((p) => p.id));
+    const votes = state.votes.filter((v) => v.plan_id === plan.id && live.has(v.member_id) && v.answer);
+    const options = plan.poll_options.slice().sort((a, b) => new Date(a) - new Date(b));
+    const tallies = Rules.tally(options, votes);
+    const best = Rules.best(options, tallies);
+    const voted = new Set(votes.map((v) => v.member_id));
+    return el("div", { class: "card" },
+      el("div", { class: "night-top" },
+        el("span", { class: "tile", "aria-hidden": "true" }, plan.emoji || "📅"),
+        el("div", { class: "night-text" },
+          el("p", { class: "night-when" }, "When works?"),
+          el("h2", { class: "night-title" }, plan.title),
+          el("p", { class: "night-sub" }, voted.size + " of " + state.people.length + " voted"))),
+      el("div", { class: "night-body" },
+        options.map((option, i) => {
+          const mine = state.votes.find((v) => v.plan_id === plan.id && v.member_id === state.memberId && Rules.same(v.option_at, option));
+          const t = tallies[i];
+          const counts = [t.works ? t.works + " works" : null, t.maybe ? t.maybe + " maybe" : null, t.cant ? t.cant + " can't" : null].filter(Boolean).join(" · ");
+          return el("div", { class: "poll-option" },
+            el("div", { class: "poll-head" },
+              el("span", { class: "grow" }, when(option)),
+              best && Rules.same(best, option) ? el("span", { class: "best" }, "Best so far") : null),
+            counts ? el("p", { class: "muted small" }, counts) : null,
+            el("div", { class: "rsvp small", role: "group", "aria-label": "Does " + when(option) + " work?" },
+              VOTES.map(([value, label]) => {
+                const on = mine && mine.answer === value;
+                return el("button", { class: (on ? "on " : "") + value, "aria-pressed": on ? "true" : "false",
+                  "aria-label": label + " for " + when(option), onclick: () => { if (!on) vote(plan, option, value); } },
+                on ? icon("check", 13) : null, label);
+              })));
+        }),
+        el("p", { class: "muted small" }, "Whoever started the vote picks the date. Everyone hears it, and whoever said it works is marked Going.")));
+  }
+
+  async function vote(plan, option, answer) {
+    const before = state.votes.find((v) => v.plan_id === plan.id && v.member_id === state.memberId && Rules.same(v.option_at, option));
+    const row = { plan_id: plan.id, member_id: state.memberId, crew_id: state.crewId, option_at: before ? before.option_at : option,
+      answer, updated_at: stamp(before && before.updated_at) };
+    const previous = state.votes.slice();
+    state.votes = state.votes.filter((v) => v !== before).concat([row]);
+    drawCrew();
+    const { error } = await db.from("poll_votes").upsert(row, { onConflict: "plan_id,member_id,option_at" });
+    if (error) {
+      state.votes = previous;
+      drawCrew();
+      alertInline("Couldn't save your vote. Check your connection and try again.");
+    }
   }
 
   async function itsOnAnyway(h) {
@@ -735,7 +924,8 @@
   }
 
   async function answer(h, status) {
-    const row = { hangout_id: h.id, member_id: state.memberId, crew_id: state.crewId, status, updated_at: new Date().toISOString() };
+    const before = state.rsvps.find((r) => r.hangout_id === h.id && r.member_id === state.memberId);
+    const row = { hangout_id: h.id, member_id: state.memberId, crew_id: state.crewId, status, updated_at: stamp(before && before.updated_at) };
     const previous = state.rsvps.slice();
     state.rsvps = state.rsvps.filter((r) => !(r.hangout_id === h.id && r.member_id === state.memberId)).concat([row]);
     drawCrew(); // show it right away
